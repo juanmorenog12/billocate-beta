@@ -1,0 +1,77 @@
+{
+  "version": "6.0.1-core6.0.0-lang1.0.0",
+  "files": {
+    "tesseract.min.js": {
+      "bytes": 62961,
+      "integrity": "sha256-EP/3hIQGd1nEMCigKnLXbQuQ6xcwK7I7WKnsVBC8kos=",
+      "parts": [
+        "tesseract.min.js"
+      ],
+      "gitBlob": "63f0bd4369eb2a4fea0cb697ebeca5a4f0433ba6",
+      "source": "cdnjs/cdnjs/ajax/libs/tesseract.js/6.0.1/tesseract.min.js"
+    },
+    "worker.min.js": {
+      "bytes": 111162,
+      "integrity": "sha256-OGRVmQQyOcDrbbCKZQSpLc3CkiAFNfPpM5zXfERDuEI=",
+      "parts": [
+        "worker.min.js"
+      ],
+      "gitBlob": "feb48279e8cc12e00a35e350235a5127819b3512",
+      "source": "cdnjs/cdnjs/ajax/libs/tesseract.js/6.0.1/worker.min.js"
+    },
+    "tesseract-core-simd-lstm.wasm.js": {
+      "bytes": 3954569,
+      "integrity": "sha256-nXxD+yBtyfSEdSKLRr81+Ij6nmJZ2i5n1adcdwSfLcc=",
+      "parts": [
+        "tesseract-core-simd-lstm.wasm.js.part-00",
+        "tesseract-core-simd-lstm.wasm.js.part-01",
+        "tesseract-core-simd-lstm.wasm.js.part-02",
+        "tesseract-core-simd-lstm.wasm.js.part-03",
+        "tesseract-core-simd-lstm.wasm.js.part-04",
+        "tesseract-core-simd-lstm.wasm.js.part-05",
+        "tesseract-core-simd-lstm.wasm.js.part-06",
+        "tesseract-core-simd-lstm.wasm.js.part-07",
+        "tesseract-core-simd-lstm.wasm.js.part-08",
+        "tesseract-core-simd-lstm.wasm.js.part-09"
+      ],
+      "gitBlob": "9dae06195e3bf8803cf369e449fb80612053aee0",
+      "source": "naptha/tesseract.js-core/tesseract-core-simd-lstm.wasm.js"
+    },
+    "tesseract-core-lstm.wasm.js": {
+      "bytes": 3954181,
+      "integrity": "sha256-d1o1328q4QDgJglEPmvVyvzQeYPdYXVFTKSkMqdzBoc=",
+      "parts": [
+        "tesseract-core-lstm.wasm.js.part-00",
+        "tesseract-core-lstm.wasm.js.part-01",
+        "tesseract-core-lstm.wasm.js.part-02",
+        "tesseract-core-lstm.wasm.js.part-03",
+        "tesseract-core-lstm.wasm.js.part-04"
+      ],
+      "gitBlob": "98e27db70996a18d3101710d04496eddb96e1799",
+      "source": "naptha/tesseract.js-core/tesseract-core-lstm.wasm.js"
+    },
+    "eng.traineddata.gz": {
+      "bytes": 2952873,
+      "integrity": "sha256-RbTLNGckrBd08cNvQvGCuIe82yjr5j5v/5CsQfP8/5E=",
+      "parts": [
+        "eng.traineddata.gz.part-00",
+        "eng.traineddata.gz.part-01",
+        "eng.traineddata.gz.part-02",
+        "eng.traineddata.gz.part-03"
+      ],
+      "gitBlob": "730a6a59010b9440e38dd85f9fe6b6bf0637e6eb",
+      "source": "naptha/tessdata/4.0.0_best_int/eng.traineddata.gz"
+    },
+    "spa.traineddata.gz": {
+      "bytes": 2100190,
+      "integrity": "sha256-QL5S+XtdTrdGAHPcH5TNVGsnFQMzwL+FTtfnEy22vOs=",
+      "parts": [
+        "spa.traineddata.gz.part-00",
+        "spa.traineddata.gz.part-01",
+        "spa.traineddata.gz.part-02"
+      ],
+      "gitBlob": "7cfdbef8c50d1f4c76581e98c5b1956cb349f979",
+      "source": "naptha/tessdata/4.0.0_best_int/spa.traineddata.gz"
+    }
+  }
+}
