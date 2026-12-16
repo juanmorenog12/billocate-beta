@@ -331,7 +331,15 @@ const BillocateReview=(()=>{
    box.append(el('small',{},f.status==='confirmed'?tr('Verificado por ti','Verified by you'):f.status==='clear'?tr('Sin alertas de lectura','No reading alerts'):d.wholeReceipt?tr('Puede haber productos omitidos, importes desplazados o cargos mal clasificados. Compara la lista completa con la foto y corrígela antes de confirmar.','Items may be missing, prices shifted or charges misclassified. Compare the entire list with the photo and correct it before confirming.'):f.risk?tr('La fila puede estar inclinada: comprueba en la foto que este dato pertenece a este producto o concepto.','The row may be tilted: check on the photo that this value belongs to this item or charge.'):d.mandatory&&d.kind==='quantity'?tr('Cantidad que requiere verificación independiente. Comprueba el recibo original aunque los totales coincidan.','Quantity needs independent verification. Check the original receipt even when totals match.'):tr('Comprueba este dato en la factura original.','Check this field against the original receipt.')));
    if(state.bundle&&(f.spans.length||d.kind!=='structure'&&rowEvidence(d.trace).length)){
     // Decode only on demand, not every render, and keep image fragments in memory.
-    const preview=btn(tr('Ver fragmento de la factura','View receipt excerpt'),()=>{preview.disabled=true;const rows=d.kind==='quantity'?[]:rowEvidence(d.trace),base=rows.length?rows:f.spans.length?f.spans:rowEvidence(d.trace);cropPreview([...base,...wrappedName(d)],previewHost,state.bundle);});
+    // Toggle: the excerpt is decoded once, then only shown or hidden.
+    let loaded=false;
+    const preview=btn(tr('Ver fragmento de la factura','View receipt excerpt'),()=>{
+     const open=previewHost.hidden||!loaded;
+     previewHost.hidden=!open;preview.textContent=open?tr('Ocultar fragmento','Hide excerpt'):tr('Ver fragmento de la factura','View receipt excerpt');
+     preview.setAttribute('aria-expanded',String(open));
+     if(open&&!loaded){loaded=true;const rows=d.kind==='quantity'?[]:rowEvidence(d.trace),base=rows.length?rows:f.spans.length?f.spans:rowEvidence(d.trace);cropPreview([...base,...wrappedName(d)],previewHost,state.bundle);}
+    });
+    preview.setAttribute('aria-expanded','false');
     const previewHost=el('div',{class:'smart-previews'});box.append(preview,previewHost);
    }
    if(f.spans.some(s=>s.wholeRow))box.append(el('small',{},tr('Se muestra la línea completa: no se identificó un número de unidades separado.','Full line shown: no separate quantity token was identified.')));
