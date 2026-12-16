@@ -96,6 +96,19 @@ const BillocateReview=(()=>{
   if(/@|c\s*\/\s*u|\b(?:each|ea|cada|unit|unidad(?:es)?|qty|cant)\b|[x×]\s*\d|\d\s*[x×]|\/\s*(?:lb|kg|oz|g)\b/i.test(after))return false;
   return true;
  }
+ // A product name wrapped onto the following lines (e.g. Square) belongs in the excerpt box.
+ function wrappedName(d){
+  const raw=state?.bundle?.text,name=d.itemName,rows=traceRanges(d.trace).filter(r=>r.end>r.start);
+  if(!raw||!name||!rows.length)return [];
+  let pos=raw.indexOf('\n',Math.max(...rows.map(r=>r.end)));const out=[];
+  while(pos>=0&&out.length<2){
+   const start=pos+1,end=raw.indexOf('\n',start)<0?raw.length:raw.indexOf('\n',start),line=raw.slice(start,end).trim();
+   if(!line||!name.includes(line)||/\d[.,]\d{2}/.test(line))break;
+   const sp=BillocateEvidence.span(state.bundle,start,end);if(!sp)break;
+   out.push({...sp,wholeRow:true});pos=end<raw.length?end:-1;
+  }
+  return out;
+ }
  function itemMembers(key){return items.filter(it=>state.itemGroups.get(it.id)===key);}
  function groupPrice(key,value){
   const members=itemMembers(key),weights=members.map(it=>it.qty);
@@ -125,9 +138,9 @@ const BillocateReview=(()=>{
   for(const [key,group] of members){
    const g=s.groups.get(key),label=[...new Set(group.map(it=>it.name.replace(/\s+\(\d+\/\d+\)$/,'')))].join(' / '),identity=group.map(it=>[it.id,it.name,it.qty]);
    const qty=group.reduce((n,it)=>n+it.qty,0),price=amount(()=>group.reduce((n,it)=>n+cents(it.price),0));
-   list.push({key:key+'-price',label:label+' · '+tr('Importe de la línea','Line amount'),value:price,kind:'money',trace:g.priceTrace,sig:signature([identity,group.map(it=>it.price)]),set:v=>groupPrice(key,v)});
+   list.push({key:key+'-price',itemName:label,label:label+' · '+tr('Importe de la línea','Line amount'),value:price,kind:'money',trace:g.priceTrace,sig:signature([identity,group.map(it=>it.price)]),set:v=>groupPrice(key,v)});
    const plain=qty===1&&plainSingleUnit(g,group);
-   list.push({key:key+'-qty',label:label+' · '+tr('Cantidad','Quantity'),value:qty,kind:'quantity',trace:g.quantityTrace,plain,mandatory:s.quantityWarning||g.quantityWarning||qty===1&&!plain||qty>=5||(qty>1&&price!==null&&price%qty!==0),sig:signature(identity),set:v=>groupQuantity(key,v)});
+   list.push({key:key+'-qty',itemName:label,label:label+' · '+tr('Cantidad','Quantity'),value:qty,kind:'quantity',trace:g.quantityTrace,plain,mandatory:s.quantityWarning||g.quantityWarning||qty===1&&!plain||qty>=5||(qty>1&&price!==null&&price%qty!==0),sig:signature(identity),set:v=>groupQuantity(key,v)});
   }
   const sub=amount(()=>chargeSubtotal());
   for(const [id,label] of [['tax',tr('Impuestos','Tax')],['tip',tr('Propina','Tip')]]){
@@ -203,14 +216,22 @@ const BillocateReview=(()=>{
     im=await decodePhoto(photo.file);
     if(!host.isConnected||state?.bundle!==bundle)return;
     if(im.naturalWidth!==photo.width||im.naturalHeight!==photo.height)continue;
-    for(const span of spans.filter(x=>x.photoIndex===photoIndex)){
+    // Rows of one field that sit close together (a wrapped name, a joined price line) are
+    // highlighted as one box, so the name and the amount appear together.
+    const merged=[];
+    for(const sp of spans.filter(x=>x.photoIndex===photoIndex).sort((a,b)=>a.y0-b.y0)){
+     const prev=merged[merged.length-1],lh=Math.max(8,sp.y1-sp.y0);
+     if(prev&&sp.y0-prev.y1<lh*1.5)Object.assign(prev,{x0:Math.min(prev.x0,sp.x0),x1:Math.max(prev.x1,sp.x1),y0:Math.min(prev.y0,sp.y0),y1:Math.max(prev.y1,sp.y1),wholeRow:prev.wholeRow||sp.wholeRow,text:prev.text+'\n'+sp.text,lh:Math.max(prev.lh,lh)});
+     else merged.push({...sp,lh});
+    }
+    for(const span of merged){
      // CTC token edges are approximate. Expand the highlight by a character-scale step and
      // a little vertical margin, and show neighbouring rows across the photo width as context.
-     const lh=Math.max(8,span.y1-span.y0),step=span.wholeRow?lh*.3:Math.max(1,(span.x1-span.x0)/Math.max(1,Array.from(span.text||'').length)*.45);
+     const lh=span.lh,step=span.wholeRow?lh*.3:Math.max(1,(span.x1-span.x0)/Math.max(1,Array.from(span.text||'').length)*.45);
      const bx0=Math.max(0,span.x0-step),bx1=Math.min(photo.width,span.x1+step),by0=Math.max(0,span.y0-lh*.25),by1=Math.min(photo.height,span.y1+lh*.25);
-     const ctxRows=lh*3,x=0,y=Math.max(0,by0-ctxRows),w=photo.width,h=Math.min(photo.height,by1+ctxRows)-y;
+     const ctxRows=lh*4.5,x=0,y=Math.max(0,by0-ctxRows),w=photo.width,h=Math.min(photo.height,by1+ctxRows)-y;
      if(w<=0||h<=0)continue;
-     const c=document.createElement('canvas'),scale=Math.min(3,640/w,360/h);c.width=Math.max(1,Math.round(w*scale));c.height=Math.max(1,Math.round(h*scale));
+     const c=document.createElement('canvas'),scale=Math.min(3,640/w,420/h);c.width=Math.max(1,Math.round(w*scale));c.height=Math.max(1,Math.round(h*scale));
      const ctx=c.getContext('2d');if(!ctx)continue;
      ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);ctx.drawImage(im,x,y,w,h,0,0,c.width,c.height);
      ctx.strokeStyle='#d97706';ctx.lineWidth=3;ctx.strokeRect((bx0-x)*scale,(by0-y)*scale,(bx1-bx0)*scale,(by1-by0)*scale);
@@ -234,7 +255,7 @@ const BillocateReview=(()=>{
    box.append(el('small',{},f.status==='confirmed'?tr('Verificado por ti','Verified by you'):f.status==='clear'?tr('Sin alertas de lectura','No reading alerts'):d.wholeReceipt?tr('Puede haber productos omitidos, importes desplazados o cargos mal clasificados. Compara la lista completa con la foto y corrígela antes de confirmar.','Items may be missing, prices shifted or charges misclassified. Compare the entire list with the photo and correct it before confirming.'):f.risk?tr('La fila puede estar inclinada: comprueba en la foto que este dato pertenece a este producto o concepto.','The row may be tilted: check on the photo that this value belongs to this item or charge.'):d.mandatory&&d.kind==='quantity'?tr('Cantidad que requiere verificación independiente. Comprueba el recibo original aunque los totales coincidan.','Quantity needs independent verification. Check the original receipt even when totals match.'):tr('Comprueba este dato en la factura original.','Check this field against the original receipt.')));
    if(f.spans.length&&state.bundle&&f.status==='pending'){
     // Decode only on demand, not every render, and keep image fragments in memory.
-    const preview=btn(tr('Ver fragmento de la factura','View receipt excerpt'),()=>{preview.disabled=true;const rows=d.kind==='quantity'?[]:rowEvidence(d.trace);cropPreview(rows.length?rows:f.spans,previewHost,state.bundle);});
+    const preview=btn(tr('Ver fragmento de la factura','View receipt excerpt'),()=>{preview.disabled=true;const rows=d.kind==='quantity'?[]:rowEvidence(d.trace),base=rows.length?rows:f.spans;cropPreview([...base,...wrappedName(d)],previewHost,state.bundle);});
     const previewHost=el('div',{class:'smart-previews'});box.append(preview,previewHost);
    }
    if(f.spans.some(s=>s.wholeRow))box.append(el('small',{},tr('Se muestra la línea completa: no se identificó un número de unidades separado.','Full line shown: no separate quantity token was identified.')));
