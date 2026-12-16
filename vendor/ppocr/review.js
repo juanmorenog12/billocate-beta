@@ -241,10 +241,42 @@ const BillocateReview=(()=>{
    finally{releasePhoto(im);}
   }
  }
+ // Multi-photo merge: shown here only when lines were removed as repeated, or when the
+ // photos did not overlap and the bill does not reconcile. Reconciliation stays the gate.
+ function mergeNotice(host){
+  const n=typeof window!=='undefined'?window.billocateMergeNotice:null;
+  if(!n||n.text!==$('raw').value||!(n.removed.length||n.warnings.length))return;
+  let mismatch=true;try{const c=compute(),t=$('printedTotal').value.trim();mismatch=!t||c.total!==cents(t);}catch{}
+  if(!n.removed.length&&!mismatch)return;
+  const box=el('div',{class:'smart-field',id:'smart-merge','data-state':'notice'});
+  box.append(el('strong',{},tr('Unión de las fotos','Photo merge')));
+  box.append(el('small',{},tr('Comprueba que no falten ni se repitan productos entre una foto y otra.','Check that no items are missing or repeated between photos.')));
+  n.warnings.forEach(w=>box.append(localMessageNode('p',{class:'warn'},w)));
+  n.removed.forEach(r=>{const d=el('details');d.append(localMessageNode('summary',{},'Foto '+r.page+': '+r.lines.length+' línea(s) coincidentes omitidas'));r.lines.forEach(l=>d.append(el('div',{},l)));box.append(d);});
+  if(n.removed.length)box.append(btn(tr('Restaurar las líneas omitidas','Restore omitted lines'),()=>{$('restoreRaw').click();window.billocateMergeNotice=null;importText();}));
+  host.append(box);
+ }
+ // Parser log stays hidden; only lines with a nonzero amount that were not used come here, and only when money does not reconcile.
+ function omittedNotice(host){
+  const n=typeof window!=='undefined'?window.billocateParseLog:null;
+  if(!n||n.text!==$('raw').value)return;
+  const money=l=>/\d[.,]\d{2}\b/.test(l)&&!/c\s*\/\s*u|@|\b(?:each|ea|cada)\b/i.test(l)&&!/^[^\d]*(?:0+[.,]00\b[^\d]*)+$/.test(l);
+  const pre=/^(?:Línea con importe sin clasificar|Importe no reconocido|Descuento individual pendiente):\s*/;
+  const lines=[...new Set([...n.notes.filter(x=>pre.test(x)).map(x=>x.replace(pre,'')),...n.ignored].filter(money))];
+  if(!lines.length)return;
+  let mismatch=true;try{const c=compute(),t=$('printedTotal').value.trim();mismatch=!t||c.total!==cents(t);}catch{}
+  if(!mismatch)return;
+  const box=el('div',{class:'smart-field',id:'smart-omitted','data-state':'notice'});
+  box.append(el('strong',{},tr('Líneas con importe no usadas','Unused lines with amounts')));
+  box.append(el('small',{},tr('El total no cuadra todavía. Si alguna de estas líneas es un producto o cargo, añádela; si es un pago o cambio, ignórala.','The total does not match yet. If any of these lines is an item or charge, add it; if it is a payment or change, ignore it.')));
+  lines.slice(0,12).forEach(l=>box.append(el('div',{},l)));
+  host.append(box);
+ }
  function show(desc){
   const host=$('smartReview');host.replaceChildren();host.hidden=!state;if(!state)return;
   const pending=pendingCount();
   host.append(el('h3',{tabindex:'-1'},tr('Revisión inteligente','Smart Review')),el('p',{class:pending?'warn':'good',role:'status','aria-live':'polite','aria-atomic':'true'},pending?tr(pending+' datos pendientes de verificar.',pending+' fields need review.'):tr('No quedan alertas individuales. Comprueba la conciliación y el recibo original.','No individual alerts remain. Check reconciliation and the original receipt.')));
+  mergeNotice(host);omittedNotice(host);
   host.append(el('p',{class:'hint'},tr('El verde indica confirmación del usuario. Una lectura sin alertas no garantiza exactitud.','Green means user confirmation. An unflagged reading is not proof of accuracy.')));
   // Keep clear fields accessible without making the main review unnecessarily long.
   const clear=el('details',{class:'smart-clear'});clear.append(el('summary',{},tr('Ver datos sin alertas','View unflagged fields')));

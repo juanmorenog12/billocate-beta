@@ -77,7 +77,7 @@
   const batch=photos.slice(),run=start(),signal=run.controller.signal,completed=[];
   let fallback=false,integrityFailure=false,autoImport=false,deadline=Date.now()+OCR_LIMITS.batch;
   const stage=(promise,ms,dispose)=>waitOCR(promise,signal,Math.max(1,Math.min(ms,deadline-Date.now())),dispose);
-  $('mergeAudit').hidden=true;
+  $('mergeAudit').hidden=true;window.billocateMergeNotice=null;
   try{
    msg('Preparando escaneo avanzado…','Preparing advanced scanning…');
    const w=workerFor(run);
@@ -99,7 +99,8 @@
    $('raw').value=joined.text;$('rawDetails').open=true;BillocateReview.markScan();
    $('mergeNotes').replaceChildren();
    if(batch.length>1){
-    $('mergeAudit').hidden=false;$('mergeAudit').open=!!(joined.warnings.length||joined.removed.length);
+    // Merge notes are shown inside Smart Review when they matter.
+   window.billocateMergeNotice={text:joined.text,warnings:joined.warnings,removed:joined.removed};
     $('mergeNotes').append(localMessageNode('p',{},'Revisa que las partes estén en orden y no falten ni se repitan productos. Las coincidencias exactas de 2 o más líneas distintas en los bordes se unen provisionalmente.'));
     joined.warnings.forEach(w=>$('mergeNotes').append(localMessageNode('p',{class:'warn'},w)));
     joined.removed.forEach(r=>{const d=el('details');d.append(localMessageNode('summary',{},'Foto '+r.page+': '+r.lines.length+' línea(s) coincidentes omitidas'));r.lines.forEach(l=>d.append(el('div',{},l)));$('mergeNotes').append(d);});
