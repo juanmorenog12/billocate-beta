@@ -75,7 +75,7 @@
   if(!photos.length||busy||cropSession||!consentOCR())return;
   BillocateEvidence.clear();
   const batch=photos.slice(),run=start(),signal=run.controller.signal,completed=[];
-  let fallback=false,integrityFailure=false,deadline=Date.now()+OCR_LIMITS.batch;
+  let fallback=false,integrityFailure=false,autoImport=false,deadline=Date.now()+OCR_LIMITS.batch;
   const stage=(promise,ms,dispose)=>waitOCR(promise,signal,Math.max(1,Math.min(ms,deadline-Date.now())),dispose);
   $('mergeAudit').hidden=true;
   try{
@@ -108,12 +108,14 @@
    // Smart Review uses the exact merged text on explicit import.
    // Requiring explicit import avoids silently replacing an existing bill during this alpha.
    if(completed.some(x=>!x.text.trim()))msg('Al menos una foto no produjo texto. Corrige o vuelve a escanear antes de importar.','At least one photo produced no text. Correct it or scan again before importing.');
-   else msg('Escaneo avanzado experimental completado. Pulsa Interpretar texto para revisar los datos dudosos.','Experimental advanced scan complete. Select Parse text to review uncertain fields.');
+   else{msg('Escaneo completado. Revisa los datos marcados. Si corriges el texto, pulsa Interpretar texto.','Scan complete. Review the flagged fields. If you edit the text, select Parse text.');autoImport=true;}
   }catch(e){
    BillocateEvidence.clear();
    if(run.cancelled||signal.aborted)msg('Escaneo cancelado. No se modificó la cuenta.','Scan cancelled. The bill was not changed.');
    else{fallback=true;integrityFailure=String(e.message).includes('asset integrity');}
   }finally{finish(run);}
+  // Like the backup engine, a complete scan is interpreted at once; edits can be re-parsed.
+  if(autoImport&&$('raw').value.trim())importText();
   // Backup is used only on a technical error, never because recognized totals fail to reconcile.
   if(fallback){BillocateReview.markScan();await legacyScan();appendMessage('scanStatus',integrityFailure?(en()?' Advanced asset integrity failed; backup engine selected.':' Falló la integridad del motor avanzado; se seleccionó el motor de respaldo.'):(en()?' Advanced scanning unavailable; backup engine selected.':' Escaneo avanzado no disponible; se seleccionó el motor de respaldo.'));}
  };
