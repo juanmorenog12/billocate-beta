@@ -42,6 +42,8 @@ const BillocateReview=(()=>{
   // field: it can never be finalized while it does not reconcile. Reconciliation is what lets
   // readable quantities and unprinted zero charges pass without confirmation.
   s.reconciled=!!p&&reconciles();
+  // Beta 1.14: a structural doubt is ONE whole-receipt check, not every field marked pending.
+  if(s.force)s.structuralRisk=true;
   return s;
  }
  function reconciles(){
@@ -86,7 +88,7 @@ const BillocateReview=(()=>{
  // A quantity misread on a reconciled bill cannot change any amount: the line amount is
  // printed and checked by the totals; units only decide how the line can be shared.
  function readableQuantity(g,qty,price){
-  if(!state||!state.reconciled||state.force||state.restored||state.quantityWarning||g?.quantityWarning||!state.bundle)return false;
+  if(!state||state.restored||state.quantityWarning||g?.quantityWarning||!state.bundle)return false;
   if(price===null||price%qty!==0)return false;
   const q=g?.quantityTrace,p=g?.priceTrace;
   if(!p?.direct)return false;
@@ -110,7 +112,9 @@ const BillocateReview=(()=>{
   const first=Math.min(...rows.map(r=>r.start)),last=Math.max(...rows.map(r=>r.end));
   const lineAt=pos=>{const a=raw.lastIndexOf('\n',pos-1)+1,b=raw.indexOf('\n',pos);return [a,b<0?raw.length:b];};
   const spans=[[first,last]];
-  const nb=raw.indexOf('\n',last);if(nb>=0)spans.push(lineAt(nb+1));
+  // A following line that is itself another imported item ("2 x Espresso $10.00") is not a unit price.
+  const otherRows=[...state.groups.values()].filter(x=>x!==g&&/\p{L}{2,}/u.test(x.name||'')).flatMap(x=>(x.priceTrace?.records||[]).flatMap(r=>r.rows||[]));
+  const nb=raw.indexOf('\n',last);if(nb>=0){const nl=lineAt(nb+1);if(!otherRows.some(r=>r.start<nl[1]&&r.end>nl[0]))spans.push(nl);}
   if(first>0){const pr=lineAt(first-1);if(/^\s*\d{1,2}\s*$/.test(raw.slice(pr[0],pr[1])))spans.push(pr);}
   const implies=n=>Number.isInteger(n)&&n>=2&&n<=30&&n!==qty;
   for(const [a,b] of spans){
@@ -167,7 +171,7 @@ const BillocateReview=(()=>{
    list.push({key:key+'-price',itemName:label,label:label+' · '+tr('Importe de la línea','Line amount'),value:price,kind:'money',trace:g.priceTrace,sig:signature([identity,group.map(it=>it.price)]),set:v=>groupPrice(key,v)});
    // A "2 Name" prefix without "x" is flagged by the parser because it could belong to the name.
    // On a reconciled bill with the digit read clearly, it is accepted like any other quantity.
-   const softOk=g.softWarning&&readableQuantity({...g,quantityWarning:false},qty,price)&&digitReadable(g);
+   const softOk=g.softWarning&&s.reconciled&&readableQuantity({...g,quantityWarning:false},qty,price)&&digitReadable(g);
    const plain=softOk||readableQuantity(g,qty,price);
    list.push({key:key+'-qty',itemName:label,label:label+' · '+tr('Cantidad','Quantity'),value:qty,kind:'quantity',trace:g.quantityTrace,plain,mandatory:s.quantityWarning||g.quantityWarning&&!softOk||(qty>1&&price!==null&&price%qty!==0),sig:signature(identity),set:v=>groupQuantity(key,v)});
   }
@@ -201,7 +205,7 @@ const BillocateReview=(()=>{
     const spans=evidence(d.trace);
     const direct=spans.length>0&&d.trace.value===d.value;
     const risk=riskIn(state.bundle,traceRanges(d.trace));
-    field={sig:d.sig,spans:direct&&!risk?spans:d.kind==='quantity'||risk?rowEvidence(d.trace):[],risk,status:!state.force&&!state.restored&&!d.mandatory&&!risk&&(direct&&spans.every(x=>x.minConf>=THRESHOLD)||d.plain===true||d.unprintedZero===true&&state.reconciled&&!!state.bundle)&&d.value!==null?'clear':'pending',editing:false,draft:'',error:''};
+    field={sig:d.sig,spans:direct&&!risk?spans:d.kind==='quantity'||risk?rowEvidence(d.trace):[],risk,status:!state.restored&&!d.mandatory&&!risk&&(direct&&spans.every(x=>x.minConf>=THRESHOLD)||d.plain===true||d.unprintedZero===true&&!!state.bundle)&&d.value!==null?'clear':'pending',editing:false,draft:'',error:''};
    }else if(field.sig!==d.sig){
     field={sig:d.sig,spans:[],status:'pending',editing:false,draft:'',error:''};
    }
