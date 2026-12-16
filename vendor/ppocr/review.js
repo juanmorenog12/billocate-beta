@@ -484,5 +484,16 @@ const BillocateReview=(()=>{
  };
  // A manually loaded example is not a scanned receipt. Manual editing of scanned text remains reviewable.
  const example=$('example').onclick;$('example').onclick=()=>{clearScan();BillocateEvidence.clear();example();};
- return {markScan,clearScan,pendingCount};
+ // Products step: the user says how many units a line really has (e.g. "3 Tacos" is one dish).
+ // The line amount never changes; the user's explicit choice counts as confirming the quantity.
+ function setUnits(itemId,qty){
+  const key=state?.itemGroups.get(itemId);if(!key)return false;
+  const before=state.fields.get(key+'-price');
+  groupQuantity(key,qty);invalidate();
+  // Units only regroup the same line amount: keep the amount's review state.
+  const pf=state.fields.get(key+'-price');if(before&&pf&&pf!==before&&before.status!=='pending'){pf.status=before.status;pf.spans=before.spans;pf.risk=before.risk;}
+  const f=state.fields.get(key+'-qty');if(f){f.status='confirmed';f.editing=false;f.error='';}
+  render();return true;
+ }
+ return {markScan,clearScan,pendingCount,setUnits};
 })();
