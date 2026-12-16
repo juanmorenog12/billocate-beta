@@ -167,13 +167,13 @@ const BillocateReview=(()=>{
   const sub=amount(()=>chargeSubtotal());
   for(const [id,label] of [['tax',tr('Impuestos','Tax')],['tip',tr('Propina','Tip')]]){
    const value=amount(()=>{if(chargeMode(id)==='percent'&&sub===null)throw Error('subtotal');return readCharge(id,sub??0);});
-   list.push({key:id,label,value,kind:'money',trace:s.refTrace.get(id),unprintedZero:value===0&&!traceRanges(s.refTrace.get(id)).length,sig:signature([chargeMode(id),$(id).value,value]),set:v=>{const n=cents(v);setChargeMode(id,'fixed');$(id).value=dec(n);setMessage(id+'Notice','');}});
+   list.push({key:id,label,value,kind:'money',trace:s.refTrace.get(id),unprintedZero:value===0&&!traceRanges(s.refTrace.get(id)).length,sig:signature(value),set:v=>{const n=cents(v);setChargeMode(id,'fixed');$(id).value=dec(n);setMessage(id+'Notice','');}});
   }
   const enabled=$('hasFees').value==='yes',activeFees=enabled?fees:[];
   for(const fee of activeFees){
    let key=s.feeKeys.get(fee);if(!key){key='f'+(++s.next);s.feeKeys.set(fee,key);}
    const value=amount(()=>{if(fee.type==='percent'&&sub===null)throw Error('subtotal');return fee.type==='percent'?percent(sub,cents(fee.value,true)):cents(fee.value,true);});
-   list.push({key,label:fee.name||tr('Cargo o descuento','Charge or discount'),value,kind:'signed',trace:s.feeTrace.get(key),sig:signature([fee.name,fee.type,fee.value,value]),set:v=>{const n=cents(v,true);fee.value=dec(n);fee.type='fixed';fee.globalConfirmed=false;normalizeFeeDecision(fee,true);drawFees();}});
+   list.push({key,label:fee.name||tr('Cargo o descuento','Charge or discount'),value,kind:'signed',trace:s.feeTrace.get(key),sig:signature([fee.name,value]),set:v=>{const n=cents(v,true);fee.value=dec(n);fee.type='fixed';fee.globalConfirmed=false;normalizeFeeDecision(fee,true);drawFees();}});
   }
   for(const [id,label] of [['printedSub',tr('Subtotal impreso','Printed subtotal')],['printedTotal',tr('Total pagado','Paid total')]]){
    const raw=$(id).value.trim(),value=raw?amount(()=>cents(raw)):null;
@@ -422,10 +422,9 @@ const BillocateReview=(()=>{
   state=null;baseApply(p);
   if(active){
    state=makeState(p,bundle);invalidate();
-   // Never disclose a detected unit count while any independent quantity check is pending.
-   if([...state.fields].some(([key,value])=>key.endsWith('-qty')&&value.status==='pending')){
-    const notice=$('parseStatus').children[0];if(notice)setMessage(notice,p.items.length+' líneas de factura. Verifica las cantidades en el recibo original.');
-   }
+   // Smart Review already reports what needs checking; the generic import notice
+   // ("N lines... check quantities/prices") would stay yellow after everything is verified.
+   const notice=$('parseStatus').children[0];if(notice&&/líneas de factura|receipt lines/.test(notice.textContent)){setMessage(notice,"");notice.hidden=true;}
   }
  };
  render=function(){
