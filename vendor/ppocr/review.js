@@ -15,7 +15,7 @@ const BillocateReview=(()=>{
    // Match parser warning payloads only to exact source rows. If any warning cannot
    // be localized unambiguously, retain the conservative whole-bill review.
    const warnings=p.notes.filter(n=>/^(?:Cantidad dudosa OCR|Cantidad ambigua|Precio unitario dudoso)(?:\s*:|$)/.test(n));
-   const affected=new Set(),raw=$('raw').value;
+   const affected=new Set(),soft=new Set(),raw=$('raw').value;
    const canonical=x=>x.trim().replace(/\s+/g,' ');
    for(const warning of warnings){
     const payload=canonical(warning.slice(warning.indexOf(':')+1)),matches=[];
@@ -23,11 +23,11 @@ const BillocateReview=(()=>{
      const rows=p.sourceTrace?.items[i]?.quantity?.rows||[];
      if(rows.length&&payload===canonical(rows.map(x=>raw.slice(x.start,x.end)).join(' ')))matches.push(i);
     });
-    if(matches.length===1)affected.add(matches[0]);else s.quantityWarning=true;
+    if(matches.length===1){affected.add(matches[0]);if(/^Cantidad dudosa OCR:/.test(warning))soft.add(matches[0]);}else s.quantityWarning=true;
    }
    p.items.forEach((row,i)=>{
     const key='g'+(++s.next),members=items.slice(offset,offset+row.qty);offset+=row.qty;
-    s.groups.set(key,{name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:affected.has(i)});
+    s.groups.set(key,{name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:affected.has(i),softWarning:soft.has(i)&&!p.notes.some(n=>/^(?:Cantidad ambigua|Precio unitario dudoso)/.test(n)&&canonical(n.slice(n.indexOf(':')+1))===canonical((p.sourceTrace?.items[i]?.quantity?.rows||[]).map(x=>raw.slice(x.start,x.end)).join(' ')))});
     members.forEach(it=>s.itemGroups.set(it.id,key));
    });
    fees.forEach((fee,i)=>{const key='f'+(++s.next);s.feeKeys.set(fee,key);s.feeTrace.set(key,p.sourceTrace?.fees[i]);});
@@ -96,6 +96,10 @@ const BillocateReview=(()=>{
   if(qty!==1&&!q?.direct)return false;
   return !conflictingQuantity(g,qty,price);
  }
+ function digitReadable(g){
+  const q=g?.quantityTrace;if(!q?.direct)return false;
+  const qs=evidence(q);return qs.length>0&&qs.every(x=>!x.risk&&x.minConf>=THRESHOLD);
+ }
  // A printed number that implies another unit count (a unit price such as "2 @ 3.50" or
  // "3.50 c/u", or a separate count column such as "Adult Dinner   2") keeps the quantity
  // pending: that is a readable contradiction, not noise.
@@ -161,8 +165,11 @@ const BillocateReview=(()=>{
    const g=s.groups.get(key),label=[...new Set(group.map(it=>it.name.replace(/\s+\(\d+\/\d+\)$/,'')))].join(' / '),identity=group.map(it=>[it.id,it.name,it.qty]);
    const qty=group.reduce((n,it)=>n+it.qty,0),price=amount(()=>group.reduce((n,it)=>n+cents(it.price),0));
    list.push({key:key+'-price',itemName:label,label:label+' · '+tr('Importe de la línea','Line amount'),value:price,kind:'money',trace:g.priceTrace,sig:signature([identity,group.map(it=>it.price)]),set:v=>groupPrice(key,v)});
-   const plain=readableQuantity(g,qty,price);
-   list.push({key:key+'-qty',itemName:label,label:label+' · '+tr('Cantidad','Quantity'),value:qty,kind:'quantity',trace:g.quantityTrace,plain,mandatory:s.quantityWarning||g.quantityWarning||(qty>1&&price!==null&&price%qty!==0),sig:signature(identity),set:v=>groupQuantity(key,v)});
+   // A "2 Name" prefix without "x" is flagged by the parser because it could belong to the name.
+   // On a reconciled bill with the digit read clearly, it is accepted like any other quantity.
+   const softOk=g.softWarning&&readableQuantity({...g,quantityWarning:false},qty,price)&&digitReadable(g);
+   const plain=softOk||readableQuantity(g,qty,price);
+   list.push({key:key+'-qty',itemName:label,label:label+' · '+tr('Cantidad','Quantity'),value:qty,kind:'quantity',trace:g.quantityTrace,plain,mandatory:s.quantityWarning||g.quantityWarning&&!softOk||(qty>1&&price!==null&&price%qty!==0),sig:signature(identity),set:v=>groupQuantity(key,v)});
   }
   const sub=amount(()=>chargeSubtotal());
   for(const [id,label] of [['tax',tr('Impuestos','Tax')],['tip',tr('Propina','Tip')]]){
