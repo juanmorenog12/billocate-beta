@@ -321,73 +321,109 @@ const BillocateReview=(()=>{
   lines.slice(0,12).forEach(l=>box.append(el('div',{},l)));
   host.append(box);
  }
+ function reasonText(d,f,confirmKind){
+  return confirmKind?tr('Confirmación de siempre, no es una alerta: comprueba que coincide con lo que pagaste.','Always-on confirmation, not an alert: check it matches what you paid.'):f.status==='confirmed'?tr('Verificado por ti','Verified by you'):f.status==='clear'?tr('Sin alertas de lectura','No reading alerts'):d.wholeReceipt?tr('Puede haber productos omitidos, importes desplazados o cargos mal clasificados. Compara la lista completa con la foto y corrígela antes de confirmar.','Items may be missing, prices shifted or charges misclassified. Compare the entire list with the photo and correct it before confirming.'):f.risk?tr('La fila puede estar inclinada: comprueba en la foto que este dato pertenece a este producto o concepto.','The row may be tilted: check on the photo that this value belongs to this item or charge.'):d.mandatory&&d.kind==='quantity'?tr('Cantidad que requiere verificación independiente. Comprueba el recibo original aunque los totales coincidan.','Quantity needs independent verification. Check the original receipt even when totals match.'):tr('Comprueba este dato en la factura original.','Check this field against the original receipt.');
+ }
+ // Toggle button: the excerpt is decoded once on demand, then only shown or hidden.
+ function previewButton(box,getSpans){
+  let loaded=false;const previewHost=el('div',{class:'smart-previews'});
+  const preview=btn(tr('Ver fragmento de la factura','View receipt excerpt'),()=>{
+   const open=previewHost.hidden||!loaded;
+   previewHost.hidden=!open;preview.textContent=open?tr('Ocultar fragmento','Hide excerpt'):tr('Ver fragmento de la factura','View receipt excerpt');
+   preview.setAttribute('aria-expanded',String(open));
+   if(open&&!loaded){loaded=true;cropPreview(getSpans(),previewHost,state.bundle);}
+  });
+  preview.setAttribute('aria-expanded','false');box.append(preview,previewHost);
+ }
+ function fieldSpans(d,f){const rows=d.kind==='quantity'?[]:rowEvidence(d.trace),base=rows.length?rows:f.spans.length?f.spans:rowEvidence(d.trace);return [...base,...wrappedName(d)];}
+ function hasEvidence(d,f){return !!state.bundle&&(f.spans.length>0||d.kind!=='structure'&&rowEvidence(d.trace).length>0);}
+ function editRow(d,f,box,row){
+  const inp=input(f.draft,tr('Valor correcto','Correct value'),d.kind==='quantity'?'numeric':'decimal');
+  inp.oninput=()=>{f.draft=inp.value;};row.append(inp,btn(tr('Confirmar cambio','Confirm change'),()=>correction(d,f)),btn(tr('Cancelar','Cancel'),()=>{f.editing=false;f.error='';render();}));
+  if(f.error)box.append(el('p',{class:'bad'},f.error));
+ }
+ function incorrectButton(d,f,label){const no=btn(label||tr('Incorrecto','Incorrect'),()=>{f.editing=true;f.draft=d.value===null?'':d.kind==='quantity'?String(d.value):dec(d.value);render();focusReview(d.key,true);});no.className='smart-no';return no;}
  function show(desc){
   const host=$('smartReview');host.replaceChildren();host.hidden=!state;if(!state)return;
   // Alerts stay open; everything read without alerts goes in a list that is closed by default
-  // and keeps its open/closed state across re-renders.
+  // and keeps its open/closed state across re-renders. Each product (amount + quantity) is ONE card
+  // with one excerpt and one "Correct" for the whole product (Juan, Beta 1.16).
+  const groupOf=k=>(String(k).match(/^(g\d+)-(?:price|qty)$/)||[])[1];
   const pendingFields=desc.filter(d=>state.fields.get(d.key).status==='pending'),pending=pendingFields.length;
-  const alerts=pendingFields.filter(d=>d.key!=='printedTotal').length,okCount=desc.length-pending;
+  const pendGroups=new Set(pendingFields.map(d=>groupOf(d.key)).filter(Boolean));
+  const alerts=pendingFields.filter(d=>d.key!=='printedTotal'&&!groupOf(d.key)).length+pendGroups.size;
+  const groupCount=new Set(desc.map(d=>groupOf(d.key)).filter(Boolean)).size,okCount=desc.filter(d=>!groupOf(d.key)&&state.fields.get(d.key).status!=='pending').length+groupCount-pendGroups.size;
   const mismatch=mismatchNotice(null);
-  const status=alerts?tr(alerts+(alerts===1?' dato necesita':' datos necesitan')+' tu revisión.',alerts+(alerts===1?' field needs':' fields need')+' your review.'):mismatch?tr('Los importes no cuadran todavía.','The amounts do not add up yet.'):pending?tr('Todos los productos se escanearon sin alertas. Solo confirma el total pagado.','All items were scanned with no alerts. Just confirm the paid total.'):tr('Todo verificado.','Everything verified.');
+  const status=alerts?tr(alerts+(alerts===1?' dato necesita':' datos necesitan')+' tu revisión.',alerts+(alerts===1?' item needs':' items need')+' your review.'):mismatch?tr('Los importes no cuadran todavía.','The amounts do not add up yet.'):pending?tr('Todos los productos se escanearon sin alertas. Solo confirma el total pagado.','All items were scanned with no alerts. Just confirm the paid total.'):tr('Todo verificado.','Everything verified.');
   host.append(el('h3',{tabindex:'-1'},tr('Revisión inteligente','Smart Review')),el('p',{class:alerts||mismatch?'warn':'good',role:'status','aria-live':'polite','aria-atomic':'true'},status));
   mismatchNotice(host);mergeNotice(host);omittedNotice(host);
   const clear=el('details',{class:'smart-clear'});if(state.listOpen??mismatch)clear.open=true;
   clear.addEventListener('toggle',()=>{state.listOpen=clear.open;});
   clear.append(el('summary',{},tr('Ver productos e importes leídos ('+okCount+')','View items and amounts read ('+okCount+')')));
   clear.append(el('p',{class:'hint'},tr('Leídos con seguridad o verificados por ti. Puedes ver el fragmento de cada uno y marcarlo para revisar.','Read confidently or verified by you. You can view each excerpt and mark it for review.')));
-  let totalBox=null;
-  // Each product's amount and quantity share one card (Juan, Beta 1.15).
-  const groupOf=k=>(String(k).match(/^(g\d+)-(?:price|qty)$/)||[])[1];
-  const pendGroups=new Set(desc.filter(d=>groupOf(d.key)&&state.fields.get(d.key).status==='pending').map(d=>groupOf(d.key))),wraps=new Map();
+  let totalBox=null;const done=new Set();
   for(const d of desc){
-   const f=state.fields.get(d.key),confirmKind=d.key==='printedTotal'&&f.status==='pending'&&!f.risk,box=el('div',{class:'smart-field',id:'smart-'+d.key,'data-state':f.status,...(confirmKind?{'data-kind':'confirm'}:{})});
-   const val=d.kind==='structure'?'':d.value===null?tr('No disponible','Unavailable'):d.kind==='quantity'?String(d.value):money(d.value);
-   box.append(el('strong',{},groupOf(d.key)?(d.kind==='quantity'?tr('Cantidad','Quantity'):tr('Importe de la línea','Line amount')):d.label),el('span',{class:'smart-value'},val));
-   box.append(el('small',{},confirmKind?tr('Confirmación de siempre, no es una alerta: comprueba que coincide con lo que pagaste.','Always-on confirmation, not an alert: check it matches what you paid.'):f.status==='confirmed'?tr('Verificado por ti','Verified by you'):f.status==='clear'?tr('Sin alertas de lectura','No reading alerts'):d.wholeReceipt?tr('Puede haber productos omitidos, importes desplazados o cargos mal clasificados. Compara la lista completa con la foto y corrígela antes de confirmar.','Items may be missing, prices shifted or charges misclassified. Compare the entire list with the photo and correct it before confirming.'):f.risk?tr('La fila puede estar inclinada: comprueba en la foto que este dato pertenece a este producto o concepto.','The row may be tilted: check on the photo that this value belongs to this item or charge.'):d.mandatory&&d.kind==='quantity'?tr('Cantidad que requiere verificación independiente. Comprueba el recibo original aunque los totales coincidan.','Quantity needs independent verification. Check the original receipt even when totals match.'):tr('Comprueba este dato en la factura original.','Check this field against the original receipt.')));
-   if(state.bundle&&(f.spans.length||d.kind!=='structure'&&rowEvidence(d.trace).length)){
-    // Decode only on demand, not every render, and keep image fragments in memory.
-    // Toggle: the excerpt is decoded once, then only shown or hidden.
-    let loaded=false;
-    const preview=btn(tr('Ver fragmento de la factura','View receipt excerpt'),()=>{
-     const open=previewHost.hidden||!loaded;
-     previewHost.hidden=!open;preview.textContent=open?tr('Ocultar fragmento','Hide excerpt'):tr('Ver fragmento de la factura','View receipt excerpt');
-     preview.setAttribute('aria-expanded',String(open));
-     if(open&&!loaded){loaded=true;const rows=d.kind==='quantity'?[]:rowEvidence(d.trace),base=rows.length?rows:f.spans.length?f.spans:rowEvidence(d.trace);cropPreview([...base,...wrappedName(d)],previewHost,state.bundle);}
-    });
-    preview.setAttribute('aria-expanded','false');
-    const previewHost=el('div',{class:'smart-previews'});box.append(preview,previewHost);
+   if(done.has(d.key))continue;
+   const gk=groupOf(d.key);
+   if(gk){
+    const members=desc.filter(x=>groupOf(x.key)===gk);members.forEach(x=>done.add(x.key));
+    const isPending=pendGroups.has(gk),card=el('div',{class:'smart-item',id:'smart-item-'+gk,'data-state':isPending?'pending':members.every(x=>state.fields.get(x.key).status==='confirmed')?'confirmed':'clear'});
+    card.append(el('strong',{class:'smart-item-name'},d.itemName||''));
+    const grid=el('div',{class:'smart-item-values'});card.append(grid);
+    let editing=false;
+    for(const m of members){
+     const f=state.fields.get(m.key),box=el('div',{class:'smart-field smart-sub',id:'smart-'+m.key,'data-state':f.status});
+     box.append(el('span',{class:'smart-sub-label'},m.kind==='quantity'?tr('Cantidad','Quantity'):tr('Importe','Amount')),el('span',{class:'smart-value'},m.value===null?tr('No disponible','Unavailable'):m.kind==='quantity'?String(m.value):money(m.value)));
+     const row=el('div',{class:'smart-actions'});
+     if(f.editing){editing=true;editRow(m,f,box,row);}
+     else if(f.status==='pending'&&m.set)row.append(incorrectButton(m,f,m.kind==='quantity'?tr('Corregir cantidad','Fix quantity'):tr('Corregir importe','Fix amount')));
+     else if(f.status!=='pending')box.append(el('small',{},f.status==='confirmed'?tr('Verificado por ti','Verified by you'):tr('Sin alertas','No alerts')));
+     if(row.children.length)box.append(row);
+     grid.append(box);
+    }
+    const flagged=members.filter(m=>state.fields.get(m.key).status==='pending');
+    const reasons=[...new Set(flagged.map(m=>reasonText(m,state.fields.get(m.key),false)))];
+    reasons.forEach(r=>card.append(el('small',{class:'smart-reason'},r)));
+    if(flagged.some(m=>state.fields.get(m.key).spans.some(x=>x.wholeRow)))card.append(el('small',{},tr('Se muestra la línea completa: no se identificó un número de unidades separado.','Full line shown: no separate quantity token was identified.')));
+    if(members.some(m=>hasEvidence(m,state.fields.get(m.key))))previewButton(card,()=>{const all=members.flatMap(m=>fieldSpans(m,state.fields.get(m.key)));return all.filter((x,i)=>all.findIndex(y=>y.photoIndex===x.photoIndex&&y.x0===x.x0&&y.y0===x.y0&&y.x1===x.x1&&y.y1===x.y1)===i);});
+    const row=el('div',{class:'smart-actions'});
+    if(isPending&&!editing){
+     const captured=flagged.map(m=>[m,state.fields.get(m.key)]);
+     const yes=btn(flagged.length>1?tr('Correcto (importe y cantidad)','Correct (amount and quantity)'):tr('Correcto','Correct'),()=>{
+      if(captured.some(([m,f])=>state?.fields.get(m.key)!==f||f.status!=='pending'||m.value===null))return;
+      const fs=captured;
+      fs.forEach(([,f])=>{f.status='confirmed';f.error='';f.editing=false;});invalidate();focusReview(flagged[0].key);
+     });
+     yes.className='smart-yes';yes.disabled=flagged.some(m=>m.value===null);row.append(yes);
+    }else if(!isPending){
+     row.append(btn(tr('Marcar para revisar','Mark for review'),()=>{members.forEach(m=>{state.fields.get(m.key).status='pending';});invalidate();}));
+    }
+    if(row.children.length)card.append(row);
+    (isPending?host:clear).append(card);
+    continue;
    }
-   if(f.spans.some(s=>s.wholeRow))box.append(el('small',{},tr('Se muestra la línea completa: no se identificó un número de unidades separado.','Full line shown: no separate quantity token was identified.')));
+   const f=state.fields.get(d.key),confirmKind=d.key==='printedTotal'&&f.status==='pending'&&!f.risk,box=el('div',{class:'smart-field',id:'smart-'+d.key,'data-state':f.status,...(confirmKind?{'data-kind':'confirm'}:{})});
+   const val=d.kind==='structure'?'':d.value===null?tr('No disponible','Unavailable'):money(d.value);
+   box.append(el('strong',{},d.label),el('span',{class:'smart-value'},val));
+   box.append(el('small',{},reasonText(d,f,confirmKind)));
+   if(hasEvidence(d,f))previewButton(box,()=>fieldSpans(d,f));
    const row=el('div',{class:'smart-actions'});
-   if(f.editing){
-    const inp=input(f.draft,tr('Valor correcto','Correct value'),d.kind==='quantity'?'numeric':'decimal');
-    inp.oninput=()=>{f.draft=inp.value;};row.append(inp,btn(tr('Confirmar cambio','Confirm change'),()=>correction(d,f)),btn(tr('Cancelar','Cancel'),()=>{f.editing=false;f.error='';render();}));
-    if(f.error)box.append(el('p',{class:'bad'},f.error));
-   }else if(f.status==='pending'){
+   if(f.editing)editRow(d,f,box,row);
+   else if(f.status==='pending'){
     const yes=btn(d.wholeReceipt?tr('Revisé toda la factura','I reviewed the entire receipt'):d.optional?tr('No figura en la factura','Not printed'):tr('Correcto','Correct'),()=>confirmed(d,f));yes.className='smart-yes';yes.disabled=d.value===null&&!d.optional||d.wholeReceipt&&!items.length;
     row.append(yes);
-    if(d.key.endsWith('-price')&&d.value!==null){
-     const q=desc.find(x=>x.key===d.key.replace(/-price$/,'-qty')),qf=q&&state.fields.get(q.key);
-     if(qf?.status==='pending'&&q.value!==null&&!qf.editing){
-      row.append(btn(tr('Confirmar importe y '+q.value+' unidad(es)','Confirm amount and '+q.value+' unit(s)'),()=>{
-       if(state?.fields.get(d.key)!==f||state?.fields.get(q.key)!==qf||f.status!=='pending'||qf.status!=='pending')return;
-       f.status=qf.status='confirmed';f.error=qf.error='';f.editing=qf.editing=false;invalidate();focusReview(d.key);
-      }));
-     }
-    }
-    if(d.set){const no=btn(tr('Incorrecto','Incorrect'),()=>{f.editing=true;f.draft=d.value===null?'':d.kind==='quantity'?String(d.value):dec(d.value);render();focusReview(d.key,true);});no.className='smart-no';row.append(no);}
+    if(d.set)row.append(incorrectButton(d,f));
    }else{
     row.append(btn(tr('Marcar para revisar','Mark for review'),()=>{f.status='pending';invalidate();}));
    }
    box.append(row);if(confirmKind){totalBox=box;continue;}
-   const gk=groupOf(d.key);
-   if(gk){let w=wraps.get(gk);if(!w){const p=pendGroups.has(gk);w=el('div',{class:'smart-item',id:'smart-item-'+gk,'data-state':p?'pending':f.status});w.append(el('strong',{class:'smart-item-name'},d.itemName||''));(p?host:clear).append(w);wraps.set(gk,w);}w.append(box);continue;}
    (f.status==='pending'?host:clear).append(box);
   }
   if(totalBox)host.append(totalBox);
   if(okCount)host.append(clear);
   host.append(el('p',{class:'hint'},tr('Una lectura sin alertas no garantiza exactitud: el total pagado siempre lo confirmas tú.','An unflagged reading is not proof of accuracy: you always confirm the paid total.')));
  }
+
  // Only suggest printed numbers. A matching sum never authorizes a field.
  function arithmeticPair(text){
   const values=[];
