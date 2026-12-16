@@ -38,8 +38,14 @@ const BillocateReview=(()=>{
   // A flagged name without an amount cannot hide a wrong value: its amount is either on a
   // flagged traced row (pending) or missing, which the sum/total reconciliation reports.
   if(p&&bundle?.associationRisk&&!associationCovered(p,bundle))s.force=s.structuralRisk=true;
-  if(p){try{const c=compute(),sub=$('printedSub').value.trim(),total=$('printedTotal').value.trim();if(!total||c.total!==cents(total)||sub&&c.sub!==cents(sub)&&!matchesNetDiscountSubtotal(c,cents(sub),total))s.force=true;}catch{s.force=true;}}
+  // A bill that does not add up is reported once, live (mismatchNotice), instead of flagging every
+  // field: it can never be finalized while it does not reconcile. Reconciliation is what lets
+  // readable quantities and unprinted zero charges pass without confirmation.
+  s.reconciled=!!p&&reconciles();
   return s;
+ }
+ function reconciles(){
+  try{const c=compute(),sub=$('printedSub').value.trim(),total=$('printedTotal').value.trim();return !!total&&c.total===cents(total)&&(!sub||c.sub===cents(sub)||matchesNetDiscountSubtotal(c,cents(sub),total));}catch{return false;}
  }
  function traceRanges(trace){
   const out=[];if(!trace)return out;
@@ -74,27 +80,43 @@ const BillocateReview=(()=>{
   if(!state?.bundle||!rows.length)return [];
   return rows.map(r=>BillocateEvidence.span(state.bundle,r.start,r.end)).filter(Boolean).map(span=>({...span,wholeRow:true}));
  }
- // A single unit needs no separate confirmation only when its reliable amount is the only
- // number on its rows and no neighbouring line carries a quantity or unit price.
- // Development: all 5 wrong single-unit readings out of 196 failed one of these checks.
- function plainSingleUnit(g,group){
-  const raw=state?.bundle?.text,price=g?.priceTrace,rows=g?.quantityTrace?.rows||[];
-  if(!raw||state.force||state.restored||state.quantityWarning||group.length!==1||!rows.length)return false;
-  if(!price?.direct||price.records?.length!==1||!price.records[0].token)return false;
-  const spans=evidence(price);
-  if(!spans.length||spans.some(x=>x.risk||x.minConf<THRESHOLD)||price.value!==amount(()=>cents(group[0].price)))return false;
-  const tok=price.records[0].token;
-  for(const r of rows){
-   let t=raw.slice(r.start,r.end);
-   if(tok.start>=r.start&&tok.end<=r.end)t=t.slice(0,tok.start-r.start)+' '+t.slice(tok.end-r.start);
-   if(/\d/.test(t))return false;
+ // General policy (Juan, Beta 1.8): when the bill reconciles to the cent with the printed
+ // subtotal and total, a quantity needs no confirmation unless the parser warned about it
+ // or the line amount is not divisible by it.
+ // A quantity misread on a reconciled bill cannot change any amount: the line amount is
+ // printed and checked by the totals; units only decide how the line can be shared.
+ function readableQuantity(g,qty,price){
+  if(!state||!state.reconciled||state.force||state.restored||state.quantityWarning||g?.quantityWarning||!state.bundle)return false;
+  if(price===null||price%qty!==0)return false;
+  const q=g?.quantityTrace,p=g?.priceTrace;
+  if(!p?.direct)return false;
+  const ps=evidence(p);if(!ps.length||ps.some(x=>x.risk||x.minConf<THRESHOLD))return false;
+  // The quantity digit's own confidence does not matter here: on a reconciled bill it cannot
+  // move money (Juan: alert only what cannot be read and what does not add up).
+  if(qty!==1&&!q?.direct)return false;
+  return !conflictingQuantity(g,qty,price);
+ }
+ // A printed number that implies another unit count (a unit price such as "2 @ 3.50" or
+ // "3.50 c/u", or a separate count column such as "Adult Dinner   2") keeps the quantity
+ // pending: that is a readable contradiction, not noise.
+ function conflictingQuantity(g,qty,price){
+  const raw=state.bundle.text,rows=[...(g.quantityTrace?.rows||[]),...(g.priceTrace?.records||[]).flatMap(r=>r.rows||[])];
+  if(!rows.length)return false;
+  const skip=[...(g.quantityTrace?.tokens||[]),...(g.priceTrace?.records||[]).map(r=>r.token).filter(Boolean)];
+  const first=Math.min(...rows.map(r=>r.start)),last=Math.max(...rows.map(r=>r.end));
+  const lineAt=pos=>{const a=raw.lastIndexOf('\n',pos-1)+1,b=raw.indexOf('\n',pos);return [a,b<0?raw.length:b];};
+  const spans=[[first,last]];
+  const nb=raw.indexOf('\n',last);if(nb>=0)spans.push(lineAt(nb+1));
+  if(first>0){const pr=lineAt(first-1);if(/^\s*\d{1,2}\s*$/.test(raw.slice(pr[0],pr[1])))spans.push(pr);}
+  const implies=n=>Number.isInteger(n)&&n>=2&&n<=30&&n!==qty;
+  for(const [a,b] of spans){
+   let t=raw.slice(a,b);
+   for(const k of skip)if(k.start>=a&&k.end<=b)t=t.slice(0,k.start-a)+' '.repeat(k.end-k.start)+t.slice(k.end-a);
+   for(const m of t.matchAll(/(?<![\d.,#])\$?(\d{1,4})[.,](\d{2})(?![\d])/g)){const u=Number(m[1])*100+Number(m[2]);if(u>0&&u!==price&&price%u===0&&implies(price/u))return true;}
+   const ints=t.replace(/\$?\d+[.,]\d{2}/g,' ');
+   for(const m of ints.matchAll(/(?<![\w#.,\/-])(\d{1,2})(?![\w.,\/%-])/g)){const n=Number(m[1]);if(implies(n)&&price%n===0)return true;}
   }
-  const lineAt=pos=>{const a=raw.lastIndexOf('\n',pos-1)+1,b=raw.indexOf('\n',pos);return raw.slice(a,b<0?raw.length:b);};
-  const first=rows[0].start,last=rows[rows.length-1].end;
-  const before=first>0?lineAt(first-1):'',after=raw.indexOf('\n',last)>=0?lineAt(raw.indexOf('\n',last)+1):'';
-  if(/^\s*[\d.,]+\s*$/.test(before)||/^\s*[\d.,]+\s*$/.test(after))return false;
-  if(/@|c\s*\/\s*u|\b(?:each|ea|cada|unit|unidad(?:es)?|qty|cant)\b|[x×]\s*\d|\d\s*[x×]|\/\s*(?:lb|kg|oz|g)\b/i.test(after))return false;
-  return true;
+  return false;
  }
  // A product name wrapped onto the following lines (e.g. Square) belongs in the excerpt box.
  function wrappedName(d){
@@ -139,13 +161,13 @@ const BillocateReview=(()=>{
    const g=s.groups.get(key),label=[...new Set(group.map(it=>it.name.replace(/\s+\(\d+\/\d+\)$/,'')))].join(' / '),identity=group.map(it=>[it.id,it.name,it.qty]);
    const qty=group.reduce((n,it)=>n+it.qty,0),price=amount(()=>group.reduce((n,it)=>n+cents(it.price),0));
    list.push({key:key+'-price',itemName:label,label:label+' · '+tr('Importe de la línea','Line amount'),value:price,kind:'money',trace:g.priceTrace,sig:signature([identity,group.map(it=>it.price)]),set:v=>groupPrice(key,v)});
-   const plain=qty===1&&plainSingleUnit(g,group);
-   list.push({key:key+'-qty',itemName:label,label:label+' · '+tr('Cantidad','Quantity'),value:qty,kind:'quantity',trace:g.quantityTrace,plain,mandatory:s.quantityWarning||g.quantityWarning||qty===1&&!plain||qty>=5||(qty>1&&price!==null&&price%qty!==0),sig:signature(identity),set:v=>groupQuantity(key,v)});
+   const plain=readableQuantity(g,qty,price);
+   list.push({key:key+'-qty',itemName:label,label:label+' · '+tr('Cantidad','Quantity'),value:qty,kind:'quantity',trace:g.quantityTrace,plain,mandatory:s.quantityWarning||g.quantityWarning||(qty>1&&price!==null&&price%qty!==0),sig:signature(identity),set:v=>groupQuantity(key,v)});
   }
   const sub=amount(()=>chargeSubtotal());
   for(const [id,label] of [['tax',tr('Impuestos','Tax')],['tip',tr('Propina','Tip')]]){
    const value=amount(()=>{if(chargeMode(id)==='percent'&&sub===null)throw Error('subtotal');return readCharge(id,sub??0);});
-   list.push({key:id,label,value,kind:'money',trace:s.refTrace.get(id),sig:signature([chargeMode(id),$(id).value,value]),set:v=>{const n=cents(v);setChargeMode(id,'fixed');$(id).value=dec(n);setMessage(id+'Notice','');}});
+   list.push({key:id,label,value,kind:'money',trace:s.refTrace.get(id),unprintedZero:value===0&&!traceRanges(s.refTrace.get(id)).length,sig:signature([chargeMode(id),$(id).value,value]),set:v=>{const n=cents(v);setChargeMode(id,'fixed');$(id).value=dec(n);setMessage(id+'Notice','');}});
   }
   const enabled=$('hasFees').value==='yes',activeFees=enabled?fees:[];
   for(const fee of activeFees){
@@ -172,7 +194,7 @@ const BillocateReview=(()=>{
     const spans=evidence(d.trace);
     const direct=spans.length>0&&d.trace.value===d.value;
     const risk=riskIn(state.bundle,traceRanges(d.trace));
-    field={sig:d.sig,spans:direct&&!risk?spans:d.kind==='quantity'||risk?rowEvidence(d.trace):[],risk,status:!state.force&&!state.restored&&!d.mandatory&&!risk&&(direct&&spans.every(x=>x.minConf>=THRESHOLD)||d.plain===true)&&d.value!==null?'clear':'pending',editing:false,draft:'',error:''};
+    field={sig:d.sig,spans:direct&&!risk?spans:d.kind==='quantity'||risk?rowEvidence(d.trace):[],risk,status:!state.force&&!state.restored&&!d.mandatory&&!risk&&(direct&&spans.every(x=>x.minConf>=THRESHOLD)||d.plain===true||d.unprintedZero===true&&state.reconciled&&!!state.bundle)&&d.value!==null?'clear':'pending',editing:false,draft:'',error:''};
    }else if(field.sig!==d.sig){
     field={sig:d.sig,spans:[],status:'pending',editing:false,draft:'',error:''};
    }
@@ -256,6 +278,22 @@ const BillocateReview=(()=>{
   if(n.removed.length)box.append(btn(tr('Restaurar las líneas omitidas','Restore omitted lines'),()=>{$('restoreRaw').click();window.billocateMergeNotice=null;importText();}));
   host.append(box);
  }
+ // Live check: when the items, charges, subtotal and total do not add up, say so once (and by how much).
+ function mismatchNotice(host){
+  let c;try{c=compute();}catch{return false;}
+  const sub=$('printedSub').value.trim(),total=$('printedTotal').value.trim();const out=[];
+  try{if(sub&&c.sub!==cents(sub)&&!(total&&matchesNetDiscountSubtotal(c,cents(sub),total)))out.push(tr('Productos ','Items ')+money(c.sub)+tr(' frente al subtotal impreso ',' vs printed subtotal ')+money(cents(sub))+' ('+tr('diferencia ','difference ')+money(c.sub-cents(sub))+').');}catch{}
+  try{if(total&&c.total!==cents(total))out.push(tr('Cuenta calculada ','Calculated bill ')+money(c.total)+tr(' frente al total pagado ',' vs paid total ')+money(cents(total))+' ('+tr('diferencia ','difference ')+money(c.total-cents(total))+').');}catch{}
+  if(!out.length)return false;
+  if(host){
+   const box=el('div',{class:'smart-field',id:'smart-mismatch','data-state':'pending'});
+   box.append(el('strong',{},tr('La factura no cuadra','The bill does not add up')));
+   out.forEach(t=>box.append(el('p',{class:'warn'},t)));
+   box.append(el('small',{},tr('Puede faltar o sobrar un producto o cargo, o haber un importe mal leído. Abre «Ver productos e importes leídos» y compáralos con la foto.','An item or charge may be missing or extra, or an amount misread. Open «View items and amounts read» and compare them with the photo.')));
+   host.append(box);
+  }
+  return true;
+ }
  // Parser log stays hidden; only lines with a nonzero amount that were not used come here, and only when money does not reconcile.
  function omittedNotice(host){
   const n=typeof window!=='undefined'?window.billocateParseLog:null;
@@ -274,20 +312,26 @@ const BillocateReview=(()=>{
  }
  function show(desc){
   const host=$('smartReview');host.replaceChildren();host.hidden=!state;if(!state)return;
-  const pending=pendingCount();
-  host.append(el('h3',{tabindex:'-1'},tr('Revisión inteligente','Smart Review')),el('p',{class:pending?'warn':'good',role:'status','aria-live':'polite','aria-atomic':'true'},pending?tr(pending+' datos pendientes de verificar.',pending+' fields need review.'):tr('No quedan alertas individuales. Comprueba la conciliación y el recibo original.','No individual alerts remain. Check reconciliation and the original receipt.')));
-  mergeNotice(host);omittedNotice(host);
-  host.append(el('p',{class:'hint'},tr('El verde indica confirmación del usuario. Una lectura sin alertas no garantiza exactitud.','Green means user confirmation. An unflagged reading is not proof of accuracy.')));
-  // Keep clear fields accessible without making the main review unnecessarily long.
-  const clear=el('details',{class:'smart-clear'});clear.append(el('summary',{},tr('Ver datos sin alertas','View unflagged fields')));
+  // Alerts stay open; everything read without alerts goes in a list that is closed by default
+  // and keeps its open/closed state across re-renders.
+  const pendingFields=desc.filter(d=>state.fields.get(d.key).status==='pending'),pending=pendingFields.length;
+  const alerts=pendingFields.filter(d=>d.key!=='printedTotal').length,okCount=desc.length-pending;
+  const mismatch=mismatchNotice(null);
+  const status=alerts?tr(alerts+(alerts===1?' dato necesita':' datos necesitan')+' tu revisión.',alerts+(alerts===1?' field needs':' fields need')+' your review.'):mismatch?tr('Los importes no cuadran todavía.','The amounts do not add up yet.'):pending?tr('Todos los productos se escanearon sin alertas. Solo confirma el total pagado.','All items were scanned with no alerts. Just confirm the paid total.'):tr('Todo verificado.','Everything verified.');
+  host.append(el('h3',{tabindex:'-1'},tr('Revisión inteligente','Smart Review')),el('p',{class:alerts||mismatch?'warn':'good',role:'status','aria-live':'polite','aria-atomic':'true'},status));
+  mismatchNotice(host);mergeNotice(host);omittedNotice(host);
+  const clear=el('details',{class:'smart-clear'});if(state.listOpen??mismatch)clear.open=true;
+  clear.addEventListener('toggle',()=>{state.listOpen=clear.open;});
+  clear.append(el('summary',{},tr('Ver productos e importes leídos ('+okCount+')','View items and amounts read ('+okCount+')')));
+  clear.append(el('p',{class:'hint'},tr('Leídos con seguridad o verificados por ti. Puedes ver el fragmento de cada uno y marcarlo para revisar.','Read confidently or verified by you. You can view each excerpt and mark it for review.')));
   for(const d of desc){
    const f=state.fields.get(d.key),box=el('div',{class:'smart-field',id:'smart-'+d.key,'data-state':f.status});
    const val=d.kind==='structure'?'':d.value===null?tr('No disponible','Unavailable'):d.kind==='quantity'?String(d.value):money(d.value);
    box.append(el('strong',{},d.label),el('span',{class:'smart-value'},val));
    box.append(el('small',{},f.status==='confirmed'?tr('Verificado por ti','Verified by you'):f.status==='clear'?tr('Sin alertas de lectura','No reading alerts'):d.wholeReceipt?tr('Puede haber productos omitidos, importes desplazados o cargos mal clasificados. Compara la lista completa con la foto y corrígela antes de confirmar.','Items may be missing, prices shifted or charges misclassified. Compare the entire list with the photo and correct it before confirming.'):f.risk?tr('La fila puede estar inclinada: comprueba en la foto que este dato pertenece a este producto o concepto.','The row may be tilted: check on the photo that this value belongs to this item or charge.'):d.mandatory&&d.kind==='quantity'?tr('Cantidad que requiere verificación independiente. Comprueba el recibo original aunque los totales coincidan.','Quantity needs independent verification. Check the original receipt even when totals match.'):tr('Comprueba este dato en la factura original.','Check this field against the original receipt.')));
-   if(f.spans.length&&state.bundle&&f.status==='pending'){
+   if(state.bundle&&(f.spans.length||d.kind!=='structure'&&rowEvidence(d.trace).length)){
     // Decode only on demand, not every render, and keep image fragments in memory.
-    const preview=btn(tr('Ver fragmento de la factura','View receipt excerpt'),()=>{preview.disabled=true;const rows=d.kind==='quantity'?[]:rowEvidence(d.trace),base=rows.length?rows:f.spans;cropPreview([...base,...wrappedName(d)],previewHost,state.bundle);});
+    const preview=btn(tr('Ver fragmento de la factura','View receipt excerpt'),()=>{preview.disabled=true;const rows=d.kind==='quantity'?[]:rowEvidence(d.trace),base=rows.length?rows:f.spans.length?f.spans:rowEvidence(d.trace);cropPreview([...base,...wrappedName(d)],previewHost,state.bundle);});
     const previewHost=el('div',{class:'smart-previews'});box.append(preview,previewHost);
    }
    if(f.spans.some(s=>s.wholeRow))box.append(el('small',{},tr('Se muestra la línea completa: no se identificó un número de unidades separado.','Full line shown: no separate quantity token was identified.')));
@@ -310,11 +354,12 @@ const BillocateReview=(()=>{
     }
     if(d.set){const no=btn(tr('Incorrecto','Incorrect'),()=>{f.editing=true;f.draft=d.value===null?'':d.kind==='quantity'?String(d.value):dec(d.value);render();focusReview(d.key,true);});no.className='smart-no';row.append(no);}
    }else{
-    row.append(btn(f.status==='clear'?tr('Verificar','Verify'):tr('Revisar de nuevo','Review again'),()=>{f.status='pending';invalidate();}));
+    row.append(btn(tr('Marcar para revisar','Mark for review'),()=>{f.status='pending';invalidate();}));
    }
-   box.append(row);(f.status==='clear'?clear:host).append(box);
+   box.append(row);(f.status==='pending'?host:clear).append(box);
   }
-  if(desc.some(d=>state.fields.get(d.key).status==='clear'))host.append(clear);
+  if(okCount)host.append(clear);
+  host.append(el('p',{class:'hint'},tr('Una lectura sin alertas no garantiza exactitud: el total pagado siempre lo confirmas tú.','An unflagged reading is not proof of accuracy: you always confirm the paid total.')));
  }
  // Only suggest printed numbers. A matching sum never authorizes a field.
  function arithmeticPair(text){
