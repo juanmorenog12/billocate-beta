@@ -61,7 +61,7 @@ const BillocateEvidence=(()=>{
   const text=merged.map(x=>x.text).join('\n'),map=[];
   merged.forEach((x,i)=>{if(i)map.push(null);map.push(...x.map);});
   if(text!==canonical||map.length!==text.length)return null;
-  return {text,map,associationRisk:pages.some(p=>p.associationRisk),photos:pages.map((p,photoIndex)=>({photoIndex,file:p.file,width:p.g.originalWidth,height:p.g.originalHeight}))};
+  return {text,map,associationRisk:pages.some(p=>p.associationRisk),altText:pages.length===1&&typeof pages[0].altText==='string'?pages[0].altText:null,photos:pages.map((p,photoIndex)=>({photoIndex,file:p.file,width:p.g.originalWidth,height:p.g.originalHeight}))};
  }
  function span(bundle,start,end){
   if(!bundle||!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<=start||end>bundle.text.length)return null;

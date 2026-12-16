@@ -37,14 +37,26 @@ const BillocateReview=(()=>{
   // with an amount is traced to an imported field. Otherwise the whole receipt is reviewed.
   // A flagged name without an amount cannot hide a wrong value: its amount is either on a
   // flagged traced row (pending) or missing, which the sum/total reconciliation reports.
-  if(p&&bundle?.associationRisk&&!associationCovered(p,bundle))s.force=s.structuralRisk=true;
   // A bill that does not add up is reported once, live (mismatchNotice), instead of flagging every
   // field: it can never be finalized while it does not reconcile. Reconciliation is what lets
   // readable quantities and unprinted zero charges pass without confirmation.
   s.reconciled=!!p&&reconciles();
+  // Beta 1.19: tilt doubt is settled when the chosen reading adds up to the cent and the competing
+  // horizontal reading of the same photo does not. Then no field carries the tilt alert.
+  s.tiltSettled=!!(p&&bundle?.associationRisk&&s.reconciled&&altSettles(p,bundle));
+  if(p&&bundle?.associationRisk&&!s.tiltSettled&&!associationCovered(p,bundle))s.force=s.structuralRisk=true;
   // Beta 1.14: a structural doubt is ONE whole-receipt check, not every field marked pending.
   if(s.force)s.structuralRisk=true;
   return s;
+ }
+ function altSettles(p,bundle){
+  if(typeof bundle.altText!=='string'||!bundle.altText.trim()||p.total===null)return false;
+  let a;try{a=baseParse(bundle.altText);}catch{return false;}
+  if(!a||a.total!==p.total||a.formatChoices||a.fees.some(f=>f.type!=='fixed'||!Number.isInteger(f.value)))return false;
+  const net=a.items.reduce((n,it)=>n+it.price,0),charges=a.fees.reduce((n,f)=>n+f.value,0),off=a.fees.filter(f=>f.value<0).reduce((n,f)=>n+f.value,0);
+  if(![net,charges,a.tax,a.tip].every(Number.isInteger))return false;
+  const addsUp=net+charges+a.tax+a.tip===a.total&&(a.sub===null||a.sub===net||a.sub===net+off);
+  return !addsUp;
  }
  function reconciles(){
   try{const c=compute(),sub=$('printedSub').value.trim(),total=$('printedTotal').value.trim();return !!total&&c.total===cents(total)&&(!sub||c.sub===cents(sub)||matchesNetDiscountSubtotal(c,cents(sub),total));}catch{return false;}
@@ -92,7 +104,7 @@ const BillocateReview=(()=>{
   if(price===null||price%qty!==0)return false;
   const q=g?.quantityTrace,p=g?.priceTrace;
   if(!p?.direct)return false;
-  const ps=evidence(p);if(!ps.length||ps.some(x=>x.risk||x.minConf<THRESHOLD))return false;
+  const ps=evidence(p);if(!ps.length||ps.some(x=>x.risk&&!state.tiltSettled||x.minConf<THRESHOLD))return false;
   // The quantity digit's own confidence does not matter here: on a reconciled bill it cannot
   // move money (Juan: alert only what cannot be read and what does not add up).
   if(qty!==1&&!q?.direct)return false;
@@ -100,7 +112,7 @@ const BillocateReview=(()=>{
  }
  function digitReadable(g){
   const q=g?.quantityTrace;if(!q?.direct)return false;
-  const qs=evidence(q);return qs.length>0&&qs.every(x=>!x.risk&&x.minConf>=THRESHOLD);
+  const qs=evidence(q);return qs.length>0&&qs.every(x=>(!x.risk||state.tiltSettled)&&x.minConf>=THRESHOLD);
  }
  // A printed number that implies another unit count (a unit price such as "2 @ 3.50" or
  // "3.50 c/u", or a separate count column such as "Adult Dinner   2") keeps the quantity
@@ -204,7 +216,7 @@ const BillocateReview=(()=>{
    if(!field){
     const spans=evidence(d.trace);
     const direct=spans.length>0&&d.trace.value===d.value;
-    const risk=riskIn(state.bundle,traceRanges(d.trace));
+    const risk=!state.tiltSettled&&riskIn(state.bundle,traceRanges(d.trace));
     field={sig:d.sig,spans:direct&&!risk?spans:d.kind==='quantity'||risk?rowEvidence(d.trace):[],risk,status:!state.restored&&!d.mandatory&&!risk&&(direct&&spans.every(x=>x.minConf>=THRESHOLD)||d.plain===true||d.unprintedZero===true&&!!state.bundle)&&d.value!==null?'clear':'pending',editing:false,draft:'',error:''};
    }else if(field.sig!==d.sig){
     field={sig:d.sig,spans:[],status:'pending',editing:false,draft:'',error:''};

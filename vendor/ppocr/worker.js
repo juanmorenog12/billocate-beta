@@ -147,7 +147,11 @@ function toRows(items){
   for(const it of r.its.sort((a,b)=>a.x0-b.x0)){const col=Math.round((it.x0-x0)/cw),pad=Math.max(line?1:0,col-line.length);
    line+=' '.repeat(pad);for(let p=0;p<pad;p++)lm.push(null);for(let k=0;k<it.text.length;k++){const c=it.chars[k]||null;lm.push(c&&risky?{...c,risk:true}:c);}line+=it.text;}
   const t=line.trimEnd();text+=t+'\n';map.push(...lm.slice(0,t.length),null);});
- return {text,map,associationRisk:riskIds.size>0};
+ // Beta 1.19: the competing horizontal reading, as plain text, lets Smart Review drop the
+ // tilt doubt when only the chosen reading adds up (see review.js altSettles).
+ let altText=null;
+ if(riskIds.size){altText='';for(const r of horizontalRows(items).sort((a,b)=>a.cy-b.cy)){let line='';for(const it of r.its.sort((a,b)=>a.x0-b.x0)){const col=Math.round((it.x0-x0)/cw),pad=Math.max(line?1:0,col-line.length);line+=' '.repeat(pad)+it.text;}altText+=line.trimEnd()+'\n';}}
+ return {text,map,associationRisk:riskIds.size>0,altText};
 }
 function disposeTensor(x){try{x?.dispose?.();}catch{}}
 async function detect(canvas,limit){
