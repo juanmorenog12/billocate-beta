@@ -336,10 +336,13 @@ const BillocateReview=(()=>{
   clear.append(el('summary',{},tr('Ver productos e importes leídos ('+okCount+')','View items and amounts read ('+okCount+')')));
   clear.append(el('p',{class:'hint'},tr('Leídos con seguridad o verificados por ti. Puedes ver el fragmento de cada uno y marcarlo para revisar.','Read confidently or verified by you. You can view each excerpt and mark it for review.')));
   let totalBox=null;
+  // Each product's amount and quantity share one card (Juan, Beta 1.15).
+  const groupOf=k=>(String(k).match(/^(g\d+)-(?:price|qty)$/)||[])[1];
+  const pendGroups=new Set(desc.filter(d=>groupOf(d.key)&&state.fields.get(d.key).status==='pending').map(d=>groupOf(d.key))),wraps=new Map();
   for(const d of desc){
    const f=state.fields.get(d.key),confirmKind=d.key==='printedTotal'&&f.status==='pending'&&!f.risk,box=el('div',{class:'smart-field',id:'smart-'+d.key,'data-state':f.status,...(confirmKind?{'data-kind':'confirm'}:{})});
    const val=d.kind==='structure'?'':d.value===null?tr('No disponible','Unavailable'):d.kind==='quantity'?String(d.value):money(d.value);
-   box.append(el('strong',{},d.label),el('span',{class:'smart-value'},val));
+   box.append(el('strong',{},groupOf(d.key)?(d.kind==='quantity'?tr('Cantidad','Quantity'):tr('Importe de la línea','Line amount')):d.label),el('span',{class:'smart-value'},val));
    box.append(el('small',{},confirmKind?tr('Confirmación de siempre, no es una alerta: comprueba que coincide con lo que pagaste.','Always-on confirmation, not an alert: check it matches what you paid.'):f.status==='confirmed'?tr('Verificado por ti','Verified by you'):f.status==='clear'?tr('Sin alertas de lectura','No reading alerts'):d.wholeReceipt?tr('Puede haber productos omitidos, importes desplazados o cargos mal clasificados. Compara la lista completa con la foto y corrígela antes de confirmar.','Items may be missing, prices shifted or charges misclassified. Compare the entire list with the photo and correct it before confirming.'):f.risk?tr('La fila puede estar inclinada: comprueba en la foto que este dato pertenece a este producto o concepto.','The row may be tilted: check on the photo that this value belongs to this item or charge.'):d.mandatory&&d.kind==='quantity'?tr('Cantidad que requiere verificación independiente. Comprueba el recibo original aunque los totales coincidan.','Quantity needs independent verification. Check the original receipt even when totals match.'):tr('Comprueba este dato en la factura original.','Check this field against the original receipt.')));
    if(state.bundle&&(f.spans.length||d.kind!=='structure'&&rowEvidence(d.trace).length)){
     // Decode only on demand, not every render, and keep image fragments in memory.
@@ -376,7 +379,10 @@ const BillocateReview=(()=>{
    }else{
     row.append(btn(tr('Marcar para revisar','Mark for review'),()=>{f.status='pending';invalidate();}));
    }
-   box.append(row);if(confirmKind){totalBox=box;continue;}(f.status==='pending'?host:clear).append(box);
+   box.append(row);if(confirmKind){totalBox=box;continue;}
+   const gk=groupOf(d.key);
+   if(gk){let w=wraps.get(gk);if(!w){const p=pendGroups.has(gk);w=el('div',{class:'smart-item',id:'smart-item-'+gk,'data-state':p?'pending':f.status});w.append(el('strong',{class:'smart-item-name'},d.itemName||''));(p?host:clear).append(w);wraps.set(gk,w);}w.append(box);continue;}
+   (f.status==='pending'?host:clear).append(box);
   }
   if(totalBox)host.append(totalBox);
   if(okCount)host.append(clear);
