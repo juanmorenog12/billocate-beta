@@ -331,11 +331,12 @@ const BillocateReview=(()=>{
   clear.addEventListener('toggle',()=>{state.listOpen=clear.open;});
   clear.append(el('summary',{},tr('Ver productos e importes leídos ('+okCount+')','View items and amounts read ('+okCount+')')));
   clear.append(el('p',{class:'hint'},tr('Leídos con seguridad o verificados por ti. Puedes ver el fragmento de cada uno y marcarlo para revisar.','Read confidently or verified by you. You can view each excerpt and mark it for review.')));
+  let totalBox=null;
   for(const d of desc){
-   const f=state.fields.get(d.key),box=el('div',{class:'smart-field',id:'smart-'+d.key,'data-state':f.status});
+   const f=state.fields.get(d.key),confirmKind=d.key==='printedTotal'&&f.status==='pending'&&!f.risk,box=el('div',{class:'smart-field',id:'smart-'+d.key,'data-state':f.status,...(confirmKind?{'data-kind':'confirm'}:{})});
    const val=d.kind==='structure'?'':d.value===null?tr('No disponible','Unavailable'):d.kind==='quantity'?String(d.value):money(d.value);
    box.append(el('strong',{},d.label),el('span',{class:'smart-value'},val));
-   box.append(el('small',{},f.status==='confirmed'?tr('Verificado por ti','Verified by you'):f.status==='clear'?tr('Sin alertas de lectura','No reading alerts'):d.wholeReceipt?tr('Puede haber productos omitidos, importes desplazados o cargos mal clasificados. Compara la lista completa con la foto y corrígela antes de confirmar.','Items may be missing, prices shifted or charges misclassified. Compare the entire list with the photo and correct it before confirming.'):f.risk?tr('La fila puede estar inclinada: comprueba en la foto que este dato pertenece a este producto o concepto.','The row may be tilted: check on the photo that this value belongs to this item or charge.'):d.mandatory&&d.kind==='quantity'?tr('Cantidad que requiere verificación independiente. Comprueba el recibo original aunque los totales coincidan.','Quantity needs independent verification. Check the original receipt even when totals match.'):tr('Comprueba este dato en la factura original.','Check this field against the original receipt.')));
+   box.append(el('small',{},confirmKind?tr('Confirmación de siempre, no es una alerta: comprueba que coincide con lo que pagaste.','Always-on confirmation, not an alert: check it matches what you paid.'):f.status==='confirmed'?tr('Verificado por ti','Verified by you'):f.status==='clear'?tr('Sin alertas de lectura','No reading alerts'):d.wholeReceipt?tr('Puede haber productos omitidos, importes desplazados o cargos mal clasificados. Compara la lista completa con la foto y corrígela antes de confirmar.','Items may be missing, prices shifted or charges misclassified. Compare the entire list with the photo and correct it before confirming.'):f.risk?tr('La fila puede estar inclinada: comprueba en la foto que este dato pertenece a este producto o concepto.','The row may be tilted: check on the photo that this value belongs to this item or charge.'):d.mandatory&&d.kind==='quantity'?tr('Cantidad que requiere verificación independiente. Comprueba el recibo original aunque los totales coincidan.','Quantity needs independent verification. Check the original receipt even when totals match.'):tr('Comprueba este dato en la factura original.','Check this field against the original receipt.')));
    if(state.bundle&&(f.spans.length||d.kind!=='structure'&&rowEvidence(d.trace).length)){
     // Decode only on demand, not every render, and keep image fragments in memory.
     // Toggle: the excerpt is decoded once, then only shown or hidden.
@@ -371,8 +372,9 @@ const BillocateReview=(()=>{
    }else{
     row.append(btn(tr('Marcar para revisar','Mark for review'),()=>{f.status='pending';invalidate();}));
    }
-   box.append(row);(f.status==='pending'?host:clear).append(box);
+   box.append(row);if(confirmKind){totalBox=box;continue;}(f.status==='pending'?host:clear).append(box);
   }
+  if(totalBox)host.append(totalBox);
   if(okCount)host.append(clear);
   host.append(el('p',{class:'hint'},tr('Una lectura sin alertas no garantiza exactitud: el total pagado siempre lo confirmas tú.','An unflagged reading is not proof of accuracy: you always confirm the paid total.')));
  }

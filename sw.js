@@ -1,6 +1,6 @@
 // Only cache public app-shell assets; never store receipt inputs or URL queries.
 const PREFIX='cuenta-justa:'+self.registration.scope+':';
-const CACHE=PREFIX+'v0.20-beta1.11';
+const CACHE=PREFIX+'v0.20-beta1.12';
 const OCR_CACHE='cuenta-justa-ocr:'+self.registration.scope+':6.0.1-core6.0.0-lang1.0.0';
 const OCR_SCRIPT=new URL('vendor/ocr/tesseract.min.js',self.registration.scope).href;
 const ASSETS=['./','./index.html','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png','./vendor/ppocr/evidence.js','./vendor/ppocr/review.js','./vendor/ppocr/client.js','./vendor/ppocr/worker.js'].map(p=>new URL(p,self.registration.scope).href);
