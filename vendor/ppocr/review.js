@@ -27,7 +27,7 @@ const BillocateReview=(()=>{
    }
    p.items.forEach((row,i)=>{
     const key='g'+(++s.next),members=items.slice(offset,offset+row.qty);offset+=row.qty;
-    s.groups.set(key,{name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:affected.has(i),softWarning:soft.has(i)&&!p.notes.some(n=>/^(?:Cantidad ambigua|Precio unitario dudoso)/.test(n)&&canonical(n.slice(n.indexOf(':')+1))===canonical((p.sourceTrace?.items[i]?.quantity?.rows||[]).map(x=>raw.slice(x.start,x.end)).join(' ')))});
+    s.groups.set(key,{name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:!!row.groupedDetail||affected.has(i),softWarning:soft.has(i)&&!p.notes.some(n=>/^(?:Cantidad ambigua|Precio unitario dudoso)/.test(n)&&canonical(n.slice(n.indexOf(':')+1))===canonical((p.sourceTrace?.items[i]?.quantity?.rows||[]).map(x=>raw.slice(x.start,x.end)).join(' ')))});
     members.forEach(it=>s.itemGroups.set(it.id,key));
    });
    fees.forEach((fee,i)=>{const key='f'+(++s.next);s.feeKeys.set(fee,key);s.feeTrace.set(key,p.sourceTrace?.fees[i]);});
@@ -484,8 +484,52 @@ const BillocateReview=(()=>{
   }
   return p;
  };
+
+ // A quantity detail can look like a second product. Only offer a grouping
+ // for unambiguous adjacent printed rows and two independently printed totals.
+ function quantityProposal(text,p){
+  const trace=p.sourceTrace;
+  if(!trace?.sub?.direct||!trace.total?.direct||p.formatChoices||p.paymentTotal!==undefined||
+     !Number.isSafeInteger(p.sub)||p.sub<=0||!Number.isSafeInteger(p.total)||
+     p.fees.some(f=>f.type!=='fixed'||!Number.isSafeInteger(f.value)))return null;
+  const costs=p.fees.reduce((s,f)=>s+f.value,0);
+  const discounts=p.fees.reduce((s,f)=>s+Math.min(f.value,0),0);
+  const rows=text.split('\n'),items=p.items.map(x=>({...x})),traces=trace.items.slice(),details=[];
+  const norm=x=>x.trim().replace(/\s+/g,' ').toUpperCase();
+  let start=0;
+  for(let j=0;j<rows.length;j++){
+   const pos=start;start+=rows[j].length+1;
+   const d=/^([2-9]|[12]\d|30)\s*[x×]\s*\$?(\d{1,5})\.(\d{2})$/i.exec(rows[j].trim());
+   if(!d)continue;
+   const prev=j?rows[j-1]:'',a=/^(.+?)\s+\$?(\d{1,5})\.(\d{2})$/.exec(prev.trim());
+   if(!a)return null;
+   const n=+d[1],unit=100*d[2]+Number(d[3]),amount=100*a[2]+Number(a[3]);
+   if(unit<=0||n*unit!==amount)return null;
+   const matches=items.map((x,k)=>k).filter(k=>k>0&&/^[x×]$/i.test(items[k].name)&&items[k].price===unit&&items[k].qty===n&&
+    items[k-1].qty===1&&items[k-1].price===amount&&norm(items[k-1].name)===norm(a[1]));
+   if(matches.length!==1)return null;
+   const k=matches[0],source=traces[k]?.price,product=traces[k-1]?.price;
+   const onLine=(field,at,len)=>field?.direct&&field.records.length===1&&field.records[0].token?.start>=at&&field.records[0].token.end<=at+len;
+   if(!onLine(source,pos,rows[j].length)||!onLine(product,pos-prev.length-1,prev.length))return null;
+   const at=pos+rows[j].search(/\S/);
+   traces[k-1]={price:product,quantity:{rows:[{start:pos,end:pos+rows[j].length}],tokens:[{start:at,end:at+d[1].length}],direct:true,value:n}};
+   items[k-1].qty=n;items[k-1].groupedDetail=true;
+   details.push(items[k-1].name+' · '+n+' × '+money(unit)+' = '+money(amount));
+   items.splice(k,1);traces.splice(k,1);
+  }
+  const sum=items.reduce((v,it)=>v+it.price,0);
+  if(!details.length||details.length>8||items.reduce((v,it)=>v+it.qty,0)>500||
+    (sum!==p.sub&&sum+discounts!==p.sub)||sum+costs+p.tip+p.tax!==p.total)return null;
+  const result={...p,items,reviewRequired:true,structureReview:true};
+  Object.defineProperty(result,'sourceTrace',{value:{...trace,items:traces}});
+  return {result,details};
+ }
  applyReceipt=function(p){
   const active=scanCandidate||!!BillocateEvidence.get($('raw').value),bundle=BillocateEvidence.get($('raw').value);
+  if(active&&bundle&&bundle.text===$('raw').value){
+   const offer=quantityProposal(bundle.text,p);
+   if(offer&&confirm(tr('¿Agrupar estos desgloses con sus productos? El precio unitario ya está incluido. Cancelar conserva las líneas por separado.','Group these details with their items? The unit price is already included. Cancel to keep the lines separate.')+'\n\n'+offer.details.join('\n')))p=offer.result;
+  }
   state=null;baseApply(p);
   if(active){
    state=makeState(p,bundle);invalidate();
@@ -553,5 +597,5 @@ const BillocateReview=(()=>{
   const f=state.fields.get(key+'-qty');if(f){f.status='confirmed';f.editing=false;f.error='';}
   render();return true;
  }
- return {markScan,clearScan,pendingCount,setUnits};
+ return {markScan,clearScan,pendingCount,setUnits,quantityProposal};
 })();
