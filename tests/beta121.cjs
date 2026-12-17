@@ -23,6 +23,11 @@ const server=http.createServer((req,res)=>{
   await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
   await page.context().setOffline(true);
   await page.reload();
+  if(process.env.CAPTURE_UI){
+    await page.locator('#languageToggle').click();
+    await page.screenshot({path:path.join(root,'screenshots/import.png')});
+    await page.locator('#languageToggle').click();
+  }
   const receipt='Tea $6.00\n2 @ 3.00\nSubtotal $6.00\nTax $0.42\nTotal $6.42';
   const scan=async raw=>{await page.reload();return page.evaluate(raw=>{
     const map=Array.from(raw,(c,i)=>/\s/.test(c)?null:{photoIndex:0,x0:10,y0:i,x1:200,y1:i+1,conf:.99,minConf:.99});
@@ -59,7 +64,11 @@ const server=http.createServer((req,res)=>{
   assert.equal(await group.innerText(),'Group');
   assert.match(await page.locator('#smart-item-g2').innerText(),/BLC flagged/);
   await group.click();
-  if(process.env.CAPTURE_UI)await page.locator("#smartReview").screenshot({path:path.join(root,"screenshots/review.png")});
+  if(process.env.CAPTURE_UI){
+   const first=await page.locator('#smartReview').boundingBox(),last=await page.locator('#paymentConfirmation').boundingBox();
+   const top=await page.evaluate(()=>scrollY);
+   await page.screenshot({path:path.join(root,'screenshots/review.png'),fullPage:true,clip:{x:first.x,y:first.y+top,width:first.width,height:last.y+last.height-first.y}});
+  }
   await page.locator('.footer-privacy > summary').click();
   await page.getByText('Privacy settings',{exact:true}).click();
   await page.getByText('Manage draft',{exact:true}).click();

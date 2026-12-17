@@ -8,31 +8,132 @@ const BillocateReview=(()=>{
  let state=null,scanCandidate=false;
  const markScan=()=>{scanCandidate=true;};
  const clearScan=()=>{scanCandidate=false;};
- // BLC only requests a review. Never alter a parsed field or classify free-form manual input.
- function lineAlerts(p,bundle){
-  const flagged=new Set();
-  if(!bundle||!p?.sourceTrace||typeof BillocateBLC==='undefined'||typeof BillocateWeights==='undefined')return flagged;
+ // Predictions are scoped to the original photo and exact text offsets. A missing
+ // model or an incomplete map cannot certify a receipt.
+ const predictions=new WeakMap();
+ function classify(bundle){
+  if(!bundle||typeof BillocateBLC==='undefined'||typeof BillocateWeights==='undefined')return null;
+  if(predictions.has(bundle))return predictions.get(bundle);
   try{
-   const pages=new Map(),warnings=new Set();
+   const pages=new Map(),lines=new Map();
    for(const match of bundle.text.matchAll(/[^\n]+/g)){
     const start=match.index,end=start+match[0].length,box=BillocateEvidence.span(bundle,start,end);
-    if(!box)continue;
+    if(!box){if(/\d[.,]\d{2}/.test(match[0]))lines.set(start,null);continue;}
     if(!pages.has(box.photoIndex))pages.set(box.photoIndex,[]);
     pages.get(box.photoIndex).push({...box,conf:box.meanConf,start,end});
    }
    for(const [i,rows] of pages){
-    const photo=bundle.photos[i];if(!photo)continue;
+    const photo=bundle.photos[i];if(!photo)return null;
     const results=BillocateBLC.predict(BillocateWeights,rows,photo.width,photo.height);
-    results.forEach(({label,p},j)=>{
-     const r=rows[j];
-     if(label!=='ITEM'&&p>=.8)warnings.add(r.start+'-'+r.end);
+    rows.forEach((row,j)=>{
+     const {label,p}=results[j];
+     if(!Number.isFinite(p)||p<0||p>1||!label)throw Error('Invalid classification');
+     lines.set(row.start,{...row,label,p});
     });
    }
-   p.sourceTrace.items.forEach(({price},i)=>{
-    if(price?.value>0&&price.records?.some(rec=>rec.rows?.some(r=>warnings.has(r.start+'-'+r.end)&&rec.token?.start>=r.start&&rec.token.end<=r.end)))flagged.add(i);
-   });
-  }catch{return new Set();}
+   if(!pages.size)return null;
+   predictions.set(bundle,lines);return lines;
+  }catch{return null;}
+ }
+ function balances(p,requireSub=true){
+  if(!p?.items.length||p.formatChoices||!Number.isSafeInteger(p.total)||p.total<=0||
+     p.fees.some(f=>f.type!=='fixed'||!Number.isSafeInteger(f.value)))return false;
+  const net=p.items.reduce((s,x)=>s+x.price,0);
+  return (net===p.sub||(!requireSub&&p.sub===null))&&
+   net+p.tax+p.tip+p.fees.reduce((s,x)=>s+x.value,0)===p.total;
+ }
+ function sourceRoles(p){
+  const roles=new Map(),t=p.sourceTrace;
+  function add(field,role){
+   for(const rec of field?.records||[]){
+    for(const row of rec.rows||[]){
+     if(rec.token&&!(rec.token.start>=row.start&&rec.token.end<=row.end))continue;
+     roles.set(row.start,{role,end:row.end});
+    }
+   }
+  }
+  t?.items.forEach((x,i)=>add(x.price,'ITEM'));
+  t?.fees.forEach((x,i)=>add(x,p.fees[i].value<0?'DISCOUNT':'FEE'));
+  for(const [k,label] of Object.entries({tax:'TAX',tip:'TIP',sub:'SUBTOTAL',total:'TOTAL'}))add(t?.[k],label);
+  return roles;
+ }
+ // Only fill empty summary slots from unassigned, unambiguous printed tokens.
+ // No re-pricing, reassignment of products or inference of a missing amount.
+ function recoverSummary(p,bundle){
+  const t=p.sourceTrace,lines=classify(bundle);
+  if(!t||!lines||p.formatChoices||balances(p))return;
+  const used=sourceRoles(p),fills=new Map();
+  for(const row of lines.values()){
+   if(!row||row.p<.90||used.has(row.start))continue;
+   const k=({TOTAL:'total',SUBTOTAL:'sub',TAX:'tax',TIP:'tip'})[row.label];
+   if(!k||t[k]?.records.length||p[k]!==null&&p[k]!==0)continue;
+   const text=row.text.trim();
+   if(!p.notes.some(n=>n==='Línea sin clasificar: '+text||n==='Línea con importe sin clasificar: '+text))continue;
+   if(isTipGuide(text)||isTipGuideRow(text)||/\b(?:suggested|recommended|optional|change|cash|payment|tendered|sugerida)\b/i.test(text))continue;
+   const m=/(?:^|\s)\$?(\d{1,6}[.,]\d{2})\s*$/.exec(row.text);
+   if(!m||/\d[.,]\d{2}/.test(row.text.slice(0,m.index)))continue;
+   let a;try{a=extractAmount(text);}catch{continue;}
+   if(!a||a.uncertain||a.alternative||a.value<=0||a.value!==Number(m[1].replace(/[.,]/,'')))continue;
+   if(fills.has(k))return;
+   const start=row.start+m.index+m[0].indexOf(m[1]),token={start,end:start+m[1].length};
+   fills.set(k,{value:a.value,text,record:{token,expected:a.value,rows:[{start:row.start,end:row.end}]}});
+  }
+  if(!fills.size)return;
+  const trial={...p};
+  for(const [key,x] of fills)trial[key]=x.value;
+  if(p.paymentTotal!==undefined&&trial.total!==p.paymentTotal)return;
+  if(!balances(trial)||!['sub','total'].every(k=>t[k]?.direct||fills.has(k)))return;
+  for(const [k,x] of fills){
+   if(k==='total'&&p.paymentTotal===x.value)delete p.paymentTotal;
+   p[k]=x.value;t[k]={value:x.value,direct:true,records:[x.record]};
+   p.notes=p.notes.filter(n=>n!=='Línea sin clasificar: '+x.text&&n!=='Línea con importe sin clasificar: '+x.text&&
+    !(k==='total'&&n==='No se detectó total impreso.')&&!(k==='sub'&&n==='No se detectó subtotal impreso.'));
+  }
+ }
+ function lineAlerts(p,bundle){
+  const flagged=new Set(),lines=classify(bundle);
+  if(lines)p.sourceTrace?.items.forEach(({price},i)=>{
+   if(price?.value>0&&price.records?.some(rec=>rec.rows?.some(r=>{
+    const x=lines.get(r.start);
+    return x&&x.end===r.end&&x.label!=='ITEM'&&x.p>=.8&&rec.token?.start>=r.start&&rec.token.end<=r.end;
+   })))flagged.add(i);
+  });
   return flagged;
+ }
+ function verified(p,bundle){
+  const t=p?.sourceTrace;
+  if(!t?.sub?.direct||!t.total?.direct||!balances(p))return false;
+  const lines=classify(bundle);if(!lines)return false;
+  const roles=sourceRoles(p);
+  for(const [start,x] of lines){
+   if(!x)return false;
+   const role=roles.get(start);
+   if(x.p<.8||!role&&!/\d[.,]\d{2}/.test(x.text))continue;
+   if(role){if(role.end!==x.end||role.role!==x.label)return false;}
+   else if(!['PAYMENT','OTHER','HEADER','ITEM_DETAIL'].includes(x.label))return false;
+  }
+  return [...roles.keys()].every(k=>lines.has(k));
+ }
+ function competingReading(p,bundle){
+  if(!bundle?.altText||!balances(p,false))return false;
+  let alt;try{alt=baseParse(bundle.altText);}catch{return false;}
+  if(!balances(alt,false))return false;
+  // A shift can leave the sequence of numbers unchanged but charge a different dish.
+  const amounts=x=>JSON.stringify([x.items.map(i=>[normalize(i.name).replace(/\s+/g,' ').trim(),i.price]),x.tax,x.tip,x.fees.map(f=>[f.name,f.value]),x.total]);
+  return amounts(p)!==amounts(alt);
+ }
+ // Adjacent quantity evidence can conflict even with high-confidence digits.
+ // Keep the printed data and ask about only the uncertain product.
+ function localDoubt(bundle,trace,row){
+  const range=trace?.price?.records?.[0]?.rows?.[0];
+  if(!range||!bundle)return {};
+  const text=bundle.text,prev=text.slice(text.lastIndexOf('\n',range.start-2)+1,range.start).trim();
+  const next=text.slice(range.end+1).split('\n',1)[0]||'';
+  const unit=/^\s*(\d{1,2})\s*[@×x]\s*\$?(\d+)[.,](\d{2})\s*\//i.exec(next);
+  if(unit&&+unit[1]!==row.qty&&+unit[1]*(100*unit[2]+Number(unit[3]))===row.price)return {units:true};
+  if(row.price>0&&/^\d{1,2}\s+\p{L}.*[,]$/u.test(prev)&&!/[.,]\d{2}/.test(prev)&&
+    /^\s*\d{1,2}\s+\p{L}.*,/u.test(text.slice(range.start,range.end)))return {wrapped:true};
+  return {};
  }
  function makeState(p,bundle,restored=false){
   const s={bundle,fields:new Map(),groups:new Map(),itemGroups:new Map(),feeKeys:new WeakMap(),feeTrace:new Map(),refTrace:new Map(),next:0,structure:null,restored,force:!!p?.reviewRequired,quantityWarning:false,structuralRisk:!!p?.structureReview};
@@ -53,7 +154,7 @@ const BillocateReview=(()=>{
    }
    p.items.forEach((row,i)=>{
     const key='g'+(++s.next),members=items.slice(offset,offset+row.qty);offset+=row.qty;
-    s.groups.set(key,{blc:alerts.has(i),name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:!!row.groupedDetail||affected.has(i),softWarning:!row.groupedDetail&&soft.has(i)&&!p.notes.some(n=>/^(?:Cantidad ambigua|Precio unitario dudoso)/.test(n)&&canonical(n.slice(n.indexOf(':')+1))===canonical((p.sourceTrace?.items[i]?.quantity?.rows||[]).map(x=>raw.slice(x.start,x.end)).join(' ')))});
+    s.groups.set(key,{doubt:localDoubt(bundle,p.sourceTrace?.items[i],row),blc:alerts.has(i),name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:!!row.groupedDetail||affected.has(i),softWarning:!row.groupedDetail&&soft.has(i)&&!p.notes.some(n=>/^(?:Cantidad ambigua|Precio unitario dudoso)/.test(n)&&canonical(n.slice(n.indexOf(':')+1))===canonical((p.sourceTrace?.items[i]?.quantity?.rows||[]).map(x=>raw.slice(x.start,x.end)).join(' ')))});
     members.forEach(it=>s.itemGroups.set(it.id,key));
    });
    fees.forEach((fee,i)=>{const key='f'+(++s.next);s.feeKeys.set(fee,key);s.feeTrace.set(key,p.sourceTrace?.fees[i]);});
@@ -67,9 +168,11 @@ const BillocateReview=(()=>{
   // field: it can never be finalized while it does not reconcile. Reconciliation is what lets
   // readable quantities and unprinted zero charges pass without confirmation.
   s.reconciled=!!p&&reconciles();
-  // Beta 1.19: tilt doubt is settled when the chosen reading adds up to the cent and the competing
-  // horizontal reading of the same photo does not. Then no field carries the tilt alert.
-  s.tiltSettled=!!(p&&bundle?.associationRisk&&s.reconciled&&altSettles(p,bundle));
+  const conflict=p&&bundle&&competingReading(p,bundle);
+  s.verified=!!(p&&s.reconciled&&!conflict&&verified(p,bundle));
+  s.tiltSettled=s.verified||!!(!conflict&&p&&bundle?.associationRisk&&s.reconciled&&altSettles(p,bundle));
+  if(s.verified)s.force=s.structuralRisk=false;
+  if(conflict||!s.verified&&[...s.groups.values()].some(g=>g.doubt?.wrapped))s.force=s.structuralRisk=true;
   if(p&&bundle?.associationRisk&&!s.tiltSettled&&!associationCovered(p,bundle))s.force=s.structuralRisk=true;
   // Beta 1.14: a structural doubt is ONE whole-receipt check, not every field marked pending.
   if(s.force)s.structuralRisk=true;
@@ -206,12 +309,12 @@ const BillocateReview=(()=>{
   for(const [key,group] of members){
    const g=s.groups.get(key),label=[...new Set(group.map(it=>it.name.replace(/\s+\(\d+\/\d+\)$/,'')))].join(' / '),identity=group.map(it=>[it.id,it.name,it.qty]);
    const qty=group.reduce((n,it)=>n+it.qty,0),price=amount(()=>group.reduce((n,it)=>n+cents(it.price),0));
-   list.push({key:key+'-price',itemName:label,label:label+' · '+tr('Importe de la línea','Line amount'),value:price,kind:'money',blc:g.blc,mandatory:g.blc,trace:g.priceTrace,sig:signature([identity,group.map(it=>it.price)]),set:v=>groupPrice(key,v)});
+   list.push({key:key+'-price',itemName:label,label:label+' · '+tr('Importe de la línea','Line amount'),value:price,kind:'money',wrapped:g.doubt?.wrapped,blc:g.blc,mandatory:g.blc||g.doubt?.wrapped,trace:g.priceTrace,sig:signature([identity,group.map(it=>it.price)]),set:v=>groupPrice(key,v)});
    // A "2 Name" prefix without "x" is flagged by the parser because it could belong to the name.
    // On a reconciled bill with the digit read clearly, it is accepted like any other quantity.
    const softOk=g.softWarning&&s.reconciled&&readableQuantity({...g,quantityWarning:false},qty,price)&&digitReadable(g);
    const plain=softOk||readableQuantity(g,qty,price);
-   list.push({key:key+'-qty',itemName:label,label:label+' · '+tr('Cantidad','Quantity'),value:qty,kind:'quantity',trace:g.quantityTrace,plain,mandatory:s.quantityWarning||g.quantityWarning&&!softOk||(qty>1&&price!==null&&price%qty!==0),sig:signature(identity),set:v=>groupQuantity(key,v)});
+   list.push({key:key+'-qty',itemName:label,label:label+' · '+tr('Cantidad','Quantity'),value:qty,kind:'quantity',trace:g.quantityTrace,plain,mandatory:g.doubt?.units||g.doubt?.wrapped||s.quantityWarning||g.quantityWarning&&!softOk||(qty>1&&price!==null&&price%qty!==0),sig:signature(identity),set:v=>groupQuantity(key,v)});
   }
   const sub=amount(()=>chargeSubtotal());
   for(const [id,label] of [['tax',tr('Impuestos','Tax')],['tip',tr('Propina','Tip')]]){
@@ -260,7 +363,7 @@ const BillocateReview=(()=>{
  function focusReview(key,editing=false){
   const box=$('smart-'+key),host=$('smartReview');
   const target=editing?box?.querySelector?.('input'):host.querySelector?.('[data-state="pending"] button:not(:disabled)');
-  (target||host.querySelector?.('h3'))?.focus?.();
+  (target||document.getElementById('paymentConfirmation')?.querySelector?.('[data-state=pending] button:not(:disabled)')||host.querySelector?.('h3'))?.focus?.();
  }
  function confirmed(d,field){
   if(state?.fields.get(d.key)!==field||d.value===null&&!d.optional||d.wholeReceipt&&!items.length)return;
@@ -360,8 +463,9 @@ const BillocateReview=(()=>{
   host.append(box);
  }
  function reasonText(d,f,confirmKind){
+  if(d.wrapped&&f.status==='pending')return tr('El nombre puede ocupar dos líneas. Comprueba a qué producto corresponden la cantidad y el importe.','The name may span two lines. Check which item the quantity and amount belong to.');
   if(d.blc&&f.status==='pending')return tr('BLC detectó que esta línea podría no ser un producto. Compárala con la foto. Si corresponde a un cargo o a un pago, corrige la lista de productos.','BLC flagged this line as a possible non-item. Compare it with the photo. If it is a charge or payment, edit the item list.');
-  return confirmKind?tr('Confirmación de siempre, no es una alerta: comprueba que coincide con lo que pagaste.','Always-on confirmation, not an alert: check it matches what you paid.'):f.status==='confirmed'?tr('Verificado por ti','Verified by you'):f.status==='clear'?tr('Sin alertas de lectura','No reading alerts'):d.wholeReceipt?tr('Puede haber productos omitidos, importes desplazados o cargos mal clasificados. Compara la lista completa con la foto y corrígela antes de confirmar.','Items may be missing, prices shifted or charges misclassified. Compare the entire list with the photo and correct it before confirming.'):f.risk?tr('La fila puede estar inclinada: comprueba en la foto que este dato pertenece a este producto o concepto.','The row may be tilted: check on the photo that this value belongs to this item or charge.'):d.mandatory&&d.kind==='quantity'?tr('Cantidad que requiere verificación independiente. Comprueba el recibo original aunque los totales coincidan.','Quantity needs independent verification. Check the original receipt even when totals match.'):tr('Comprueba este dato en la factura original.','Check this field against the original receipt.');
+  return confirmKind&&f.status==='pending'?tr('Confirma que coincide con lo que pagaste.','Confirm this matches what you paid.'):f.status==='confirmed'?tr('Verificado por ti','Verified by you'):f.status==='clear'?tr('Sin alertas de lectura','No reading alerts'):d.wholeReceipt?tr('Puede haber productos omitidos, importes desplazados o cargos mal clasificados. Compara la lista completa con la foto y corrígela antes de confirmar.','Items may be missing, prices shifted or charges misclassified. Compare the entire list with the photo and correct it before confirming.'):f.risk?tr('La fila puede estar inclinada: comprueba en la foto que este dato pertenece a este producto o concepto.','The row may be tilted: check on the photo that this value belongs to this item or charge.'):d.mandatory&&d.kind==='quantity'?tr('Cantidad que requiere verificación independiente. Comprueba el recibo original aunque los totales coincidan.','Quantity needs independent verification. Check the original receipt even when totals match.'):tr('Comprueba este dato en la factura original.','Check this field against the original receipt.');
  }
  // Toggle button: the excerpt is decoded once on demand, then only shown or hidden.
  function previewButton(box,getSpans){
@@ -384,6 +488,9 @@ const BillocateReview=(()=>{
  function incorrectButton(d,f,label){const no=btn(label||tr('Incorrecto','Incorrect'),()=>{f.editing=true;f.draft=d.value===null?'':d.kind==='quantity'?String(d.value):dec(d.value);render();focusReview(d.key,true);});no.className='smart-no';return no;}
  function show(desc){
   const host=$('smartReview');host.replaceChildren();host.hidden=!state;if(!state)return;
+  const stillVerified=state.verified&&state.bundle&&state.bundle===BillocateEvidence.get($('raw').value)&&
+   state.original===JSON.stringify(baseDraft())&&reconciles();
+  host.dataset.verified=String(!!stillVerified);
   // Alerts stay open; everything read without alerts goes in a list that is closed by default
   // and keeps its open/closed state across re-renders. Each product (amount + quantity) is ONE card
   // with one excerpt and one "Correct" for the whole product (Juan, Beta 1.16).
@@ -391,9 +498,9 @@ const BillocateReview=(()=>{
   const pendingFields=desc.filter(d=>state.fields.get(d.key).status==='pending'),pending=pendingFields.length;
   const pendGroups=new Set(pendingFields.map(d=>groupOf(d.key)).filter(Boolean));
   const alerts=pendingFields.filter(d=>d.key!=='printedTotal'&&!groupOf(d.key)).length+pendGroups.size;
-  const groupCount=new Set(desc.map(d=>groupOf(d.key)).filter(Boolean)).size,okCount=desc.filter(d=>!groupOf(d.key)&&state.fields.get(d.key).status!=='pending').length+groupCount-pendGroups.size;
+  const groupCount=new Set(desc.map(d=>groupOf(d.key)).filter(Boolean)).size,okCount=desc.filter(d=>d.key!=='printedTotal'&&!groupOf(d.key)&&state.fields.get(d.key).status!=='pending').length+groupCount-pendGroups.size;
   const mismatch=mismatchNotice(null);
-  const status=alerts?tr(alerts+(alerts===1?' dato necesita':' datos necesitan')+' tu revisión.',alerts+(alerts===1?' item needs':' items need')+' your review.'):mismatch?tr('Los importes no cuadran todavía.','The amounts do not add up yet.'):pending?tr('Todos los productos se escanearon sin alertas. Solo confirma el total pagado.','All items were scanned with no alerts. Just confirm the paid total.'):tr('Todo verificado.','Everything verified.');
+  const status=stillVerified&&!alerts&&!mismatch?tr('Factura verificada.','Receipt verified.'):alerts?tr(alerts+(alerts===1?' dato necesita':' datos necesitan')+' tu revisión.',alerts+(alerts===1?' item needs':' items need')+' your review.'):mismatch?tr('Los importes no cuadran todavía.','The amounts do not add up yet.'):pending?tr('Todos los productos se escanearon sin alertas. Solo confirma el total pagado.','All items were scanned with no alerts. Just confirm the paid total.'):tr('Todo verificado.','Everything verified.');
   host.append(el('h3',{tabindex:'-1'},tr('Revisión inteligente','Smart Review')),el('p',{class:alerts||mismatch?'warn':'good',role:'status','aria-live':'polite','aria-atomic':'true'},status));
   const proposal=state.offer;
   if(proposal){
@@ -461,7 +568,7 @@ const BillocateReview=(()=>{
     (isPending?host:clear).append(card);
     continue;
    }
-   const f=state.fields.get(d.key),confirmKind=d.key==='printedTotal'&&f.status==='pending'&&!f.risk,box=el('div',{class:'smart-field',id:'smart-'+d.key,'data-state':f.status,...(confirmKind?{'data-kind':'confirm'}:{})});
+   const f=state.fields.get(d.key),confirmKind=d.key==='printedTotal',box=el('div',{class:confirmKind?'paid-field':'smart-field',id:'smart-'+d.key,'data-state':f.status,...(confirmKind?{'data-kind':'confirm'}:{})});
    const val=d.kind==='structure'?'':d.value===null?tr('No disponible','Unavailable'):money(d.value);
    box.append(el('strong',{},d.label),el('span',{class:'smart-value'},val));
    box.append(el('small',{},reasonText(d,f,confirmKind)));
@@ -478,9 +585,13 @@ const BillocateReview=(()=>{
    box.append(row);if(confirmKind){totalBox=box;continue;}
    (f.status==='pending'?host:clear).append(box);
   }
-  if(totalBox)host.append(totalBox);
+  if(totalBox){
+   const payment=document.getElementById('paymentConfirmation');
+   if(payment?.parentElement){payment.hidden=false;payment.replaceChildren(totalBox);}
+   else host.append(totalBox);
+  }
   if(okCount)host.append(clear);
-  host.append(el('p',{class:'hint'},tr('Una lectura sin alertas no garantiza exactitud: el total pagado siempre lo confirmas tú.','An unflagged reading is not proof of accuracy: you always confirm the paid total.')));
+
  }
 
  // Only suggest printed numbers. A matching sum never authorizes a field.
@@ -516,8 +627,24 @@ const BillocateReview=(()=>{
  }
  parseReceipt=function(text,forced=null,withTrace=false){
   const scanned=scanCandidate||!!BillocateEvidence.get(text);
-  const p=baseParse(text,forced,withTrace||scanned);
+  let p=baseParse(text,forced,withTrace||scanned);
+  // A split currency token "$32 00" is eligible only for a single quantity row,
+  // with an exact subtotal discrepancy and matching independent printed total.
+  // Replacing one separator keeps every source offset intact.
+  if(scanned&&p.sourceTrace?.sub?.direct&&p.sourceTrace.total.direct&&!p.formatChoices&&!balances(p)){
+   const split=[...text.matchAll(/^\s*\d{1,2}\s*[x×]\s+[^\n$]+\$(\d{1,4}) (\d{2})[ \t]*$/gim)];
+   if(split.length===1){
+    const m=split[0],pos=m.index+m[0].lastIndexOf('$')+1+m[1].length;
+    const candidate=baseParse(text.slice(0,pos)+'.'+text.slice(pos+1),forced,true);
+    const record=candidate.sourceTrace?.items.findIndex(t=>t.price.records.some(r=>r.token?.start<pos&&r.token.end>pos));
+    if(record>=0&&balances(candidate)&&candidate.total===p.total&&candidate.sub===p.sub&&
+       candidate.tax===p.tax&&candidate.tip===p.tip&&JSON.stringify(candidate.fees)===JSON.stringify(p.fees)&&
+       JSON.stringify(candidate.items.filter((_,i)=>i!==record))===JSON.stringify(p.items))p=candidate;
+   }
+  }
   if(!scanned||p.formatChoices||!p.items.length)return p;
+  recoverSummary(p,BillocateEvidence.get(text));
+  if(verified(p,BillocateEvidence.get(text)))return p;
   const pair=arithmeticPair(text);
   if(!pair)return p;
   if((p.total!==null&&p.total!==pair.total)||(p.sub!==null&&p.sub!==pair.sub)){
@@ -580,6 +707,7 @@ const BillocateReview=(()=>{
   state=null;baseApply(p);
   if(active){
    state=makeState(p,bundle);
+   if(state.verified){ocrReviewRequired=false;ocrQuantityReview=false;state.original=JSON.stringify(baseDraft());}
    if(offer)state.offer={...offer,snapshot:JSON.stringify(baseDraft())};
    invalidate();
    // Smart Review already reports what needs checking; the generic import notice
@@ -590,6 +718,8 @@ const BillocateReview=(()=>{
  render=function(){
   // The localization registry otherwise retains detached review/parse/fee nodes until a language switch.
   for(const node of messageBindings.keys())if(!node.isConnected)messageBindings.delete(node);
+  const payment=document.getElementById('paymentConfirmation');
+  if(payment){payment.hidden=true;payment.replaceChildren();}
   if(!state){$('smartReview').hidden=true;$('smartReview').replaceChildren();return baseRender();}
   let desc;
   try{desc=refresh();}catch(e){
@@ -600,8 +730,14 @@ const BillocateReview=(()=>{
   if(pending)$('reviewed').checked=false;
   baseRender();
   if(pending||!items.length){
-   $('reviewed').disabled=true;$('checks').append(el('p',{class:'bad'},tr('Completa la revisión inteligente antes de confirmar.','Complete Smart Review before confirming.')));
+   const onlyTotal=pending===1&&state.fields.get('printedTotal')?.status==='pending'&&!mismatchNotice(null);
+   $('reviewed').disabled=true;
+   if(onlyTotal)$('checks').append(btn(tr('Confirmar total pagado','Confirm paid total'),()=>{
+    document.querySelector?.('.step-button')?.click();$('paymentConfirmation')?.scrollIntoView?.({block:'center'});
+   }));
+   else{$('checks').append(el('p',{class:'bad'},tr('Completa la revisión inteligente antes de confirmar.','Complete Smart Review before confirming.')));
    $('checks').append(btn(tr('Ir a revisión inteligente','Go to Smart Review'),()=>{document.querySelector?.('.step-button')?.click();$('smartReview').scrollIntoView?.({block:'start'});}));
+  }
   }
   show(desc);
  };

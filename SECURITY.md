@@ -1,6 +1,6 @@
 # Billocate · Seguridad y privacidad
 
-La Beta 1.21 ejecuta el reconocimiento y BLC en el dispositivo. El navegador comprueba la integridad de los scripts de BLC con SHA-384. La aplicación no envía fotos, texto OCR ni correcciones para entrenamiento. El borrador opcional guarda datos de la cuenta, incluidas las asignaciones y los nombres, en el perfil local del navegador. Evita guardarlo en equipos compartidos.
+La Beta 1.22 ejecuta el reconocimiento y BLC en el dispositivo. El navegador comprueba la integridad de los scripts de BLC con SHA-384. La aplicación no envía fotos, texto OCR ni correcciones para entrenamiento. El borrador opcional guarda datos de la cuenta, incluidas las asignaciones y los nombres, en el perfil local del navegador. Evita guardarlo en equipos compartidos.
 
 [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection) registra la dirección IP al servir el sitio. Los enlaces externos y las aplicaciones que elijas al compartir tienen sus propias políticas. No publiques recibos, datos personales ni detalles sensibles de seguridad en los comentarios públicos.
 

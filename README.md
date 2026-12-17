@@ -2,7 +2,7 @@
 
 **Scan a receipt, split shared dishes and see what everyone owes.** Billocate is a free, bilingual bill splitter that works on your phone. Receipt photos stay on your device.
 
-[Open Beta 1.21](https://juanmorenog12.github.io/billocate-beta/) · [Report a problem](https://github.com/juanmorenog12/billocate-beta/issues) · [Security and privacy](SECURITY.md)
+[Open Beta 1.22](https://juanmorenog12.github.io/billocate-beta/) · [Report a problem](https://github.com/juanmorenog12/billocate-beta/issues) · [Security and privacy](SECURITY.md)
 
 ## Meet BLC, the intelligence behind Smart Review
 
@@ -11,6 +11,8 @@
 **Why does that matter?** Imagine your receipt shows a $36.00 pasta dish followed by a $36.00 subtotal. Both amounts were read perfectly. If the subtotal lands in your item list, you could end up splitting the same $36.00 twice.
 
 BLC gives Billocate a second opinion. When it’s confident that a line in your item list belongs somewhere else, Smart Review flags it. Open the receipt excerpt, compare it with the original and decide whether to keep or correct the entry. **BLC never removes an item or changes a price on its own.**
+
+When printed subtotals and totals match to the cent and BLC sees no strong disagreement, Billocate can clear tilt warnings. It still flags uncertain digits or competing readings that assign prices differently. You confirm the paid total separately.
 
 The model runs directly in your browser, even offline once the app is prepared. Your receipt stays on your device.
 
@@ -43,6 +45,6 @@ Verify every split against the original receipt before sharing. A matching total
 
 To report a problem, include the browser, device, version and steps to reproduce it using fictional data. GitHub issues are public. Keep real receipts and personal details private.
 
-To test locally, run `python -m http.server 8080` from the repository root and open [localhost](http://localhost:8080). With Node.js, Playwright and Chromium installed, run `node tests/beta121.cjs` for the offline review flow. Set `CHROMIUM_PATH` if using a separate Chromium executable.
+To test locally, run `python -m http.server 8080` from the repository root and open [localhost](http://localhost:8080). With Node.js, Playwright and Chromium installed, run `node tests/beta121.cjs` for the offline review flow and `node tests/beta122.cjs` for receipt verification and ambiguity checks. Set `CHROMIUM_PATH` if using a separate Chromium executable.
 
 [PP-OCR and ONNX licenses](vendor/ppocr/assets/licenses/) · [Tesseract licenses](vendor/ocr/)
