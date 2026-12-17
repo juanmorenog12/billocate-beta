@@ -26,7 +26,7 @@
   activeScan=run;busy=true;drawPhotos();$('progress').hidden=false;$('progress').value=0;
   return run;
  }
- function workerFor(run){const w=new Worker(new URL('vendor/ppocr/worker.js?v=beta1.20',document.baseURI));run.nativeWorker=w;return w;}
+ function workerFor(run){const w=new Worker(new URL('vendor/ppocr/worker.js?v=beta1.21',document.baseURI));run.nativeWorker=w;return w;}
  function finish(run){stopOCR(run);if(activeScan===run)activeScan=null;busy=false;drawPhotos();$('progress').hidden=true;$('ocrDownloadProgress').hidden=true;}
  // A legacy controller may answer the Tesseract version query while lacking the advanced app shell.
  function currentDualOfflineWorker(){

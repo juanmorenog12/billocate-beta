@@ -8,6 +8,32 @@ const BillocateReview=(()=>{
  let state=null,scanCandidate=false;
  const markScan=()=>{scanCandidate=true;};
  const clearScan=()=>{scanCandidate=false;};
+ // BLC only requests a review. Never alter a parsed field or classify free-form manual input.
+ function lineAlerts(p,bundle){
+  const flagged=new Set();
+  if(!bundle||!p?.sourceTrace||typeof BillocateBLC==='undefined'||typeof BillocateWeights==='undefined')return flagged;
+  try{
+   const pages=new Map(),warnings=new Set();
+   for(const match of bundle.text.matchAll(/[^\n]+/g)){
+    const start=match.index,end=start+match[0].length,box=BillocateEvidence.span(bundle,start,end);
+    if(!box)continue;
+    if(!pages.has(box.photoIndex))pages.set(box.photoIndex,[]);
+    pages.get(box.photoIndex).push({...box,conf:box.meanConf,start,end});
+   }
+   for(const [i,rows] of pages){
+    const photo=bundle.photos[i];if(!photo)continue;
+    const results=BillocateBLC.predict(BillocateWeights,rows,photo.width,photo.height);
+    results.forEach(({label,p},j)=>{
+     const r=rows[j];
+     if(label!=='ITEM'&&p>=.8)warnings.add(r.start+'-'+r.end);
+    });
+   }
+   p.sourceTrace.items.forEach(({price},i)=>{
+    if(price?.value>0&&price.records?.some(rec=>rec.rows?.some(r=>warnings.has(r.start+'-'+r.end)&&rec.token?.start>=r.start&&rec.token.end<=r.end)))flagged.add(i);
+   });
+  }catch{return new Set();}
+  return flagged;
+ }
  function makeState(p,bundle,restored=false){
   const s={bundle,fields:new Map(),groups:new Map(),itemGroups:new Map(),feeKeys:new WeakMap(),feeTrace:new Map(),refTrace:new Map(),next:0,structure:null,restored,force:!!p?.reviewRequired,quantityWarning:false,structuralRisk:!!p?.structureReview};
   let offset=0;
@@ -15,7 +41,7 @@ const BillocateReview=(()=>{
    // Match parser warning payloads only to exact source rows. If any warning cannot
    // be localized unambiguously, retain the conservative whole-bill review.
    const warnings=p.notes.filter(n=>/^(?:Cantidad dudosa OCR|Cantidad ambigua|Precio unitario dudoso)(?:\s*:|$)/.test(n));
-   const affected=new Set(),soft=new Set(),raw=$('raw').value;
+   const alerts=lineAlerts(p,bundle),affected=new Set(),soft=new Set(),raw=$('raw').value;
    const canonical=x=>x.trim().replace(/\s+/g,' ');
    for(const warning of warnings){
     const payload=canonical(warning.slice(warning.indexOf(':')+1)),matches=[];
@@ -27,7 +53,7 @@ const BillocateReview=(()=>{
    }
    p.items.forEach((row,i)=>{
     const key='g'+(++s.next),members=items.slice(offset,offset+row.qty);offset+=row.qty;
-    s.groups.set(key,{name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:!!row.groupedDetail||affected.has(i),softWarning:soft.has(i)&&!p.notes.some(n=>/^(?:Cantidad ambigua|Precio unitario dudoso)/.test(n)&&canonical(n.slice(n.indexOf(':')+1))===canonical((p.sourceTrace?.items[i]?.quantity?.rows||[]).map(x=>raw.slice(x.start,x.end)).join(' ')))});
+    s.groups.set(key,{blc:alerts.has(i),name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:!!row.groupedDetail||affected.has(i),softWarning:!row.groupedDetail&&soft.has(i)&&!p.notes.some(n=>/^(?:Cantidad ambigua|Precio unitario dudoso)/.test(n)&&canonical(n.slice(n.indexOf(':')+1))===canonical((p.sourceTrace?.items[i]?.quantity?.rows||[]).map(x=>raw.slice(x.start,x.end)).join(' ')))});
     members.forEach(it=>s.itemGroups.set(it.id,key));
    });
    fees.forEach((fee,i)=>{const key='f'+(++s.next);s.feeKeys.set(fee,key);s.feeTrace.set(key,p.sourceTrace?.fees[i]);});
@@ -180,7 +206,7 @@ const BillocateReview=(()=>{
   for(const [key,group] of members){
    const g=s.groups.get(key),label=[...new Set(group.map(it=>it.name.replace(/\s+\(\d+\/\d+\)$/,'')))].join(' / '),identity=group.map(it=>[it.id,it.name,it.qty]);
    const qty=group.reduce((n,it)=>n+it.qty,0),price=amount(()=>group.reduce((n,it)=>n+cents(it.price),0));
-   list.push({key:key+'-price',itemName:label,label:label+' · '+tr('Importe de la línea','Line amount'),value:price,kind:'money',trace:g.priceTrace,sig:signature([identity,group.map(it=>it.price)]),set:v=>groupPrice(key,v)});
+   list.push({key:key+'-price',itemName:label,label:label+' · '+tr('Importe de la línea','Line amount'),value:price,kind:'money',blc:g.blc,mandatory:g.blc,trace:g.priceTrace,sig:signature([identity,group.map(it=>it.price)]),set:v=>groupPrice(key,v)});
    // A "2 Name" prefix without "x" is flagged by the parser because it could belong to the name.
    // On a reconciled bill with the digit read clearly, it is accepted like any other quantity.
    const softOk=g.softWarning&&s.reconciled&&readableQuantity({...g,quantityWarning:false},qty,price)&&digitReadable(g);
@@ -334,6 +360,7 @@ const BillocateReview=(()=>{
   host.append(box);
  }
  function reasonText(d,f,confirmKind){
+  if(d.blc&&f.status==='pending')return tr('BLC detectó que esta línea podría no ser un producto. Compárala con la foto. Si corresponde a un cargo o a un pago, corrige la lista de productos.','BLC flagged this line as a possible non-item. Compare it with the photo. If it is a charge or payment, edit the item list.');
   return confirmKind?tr('Confirmación de siempre, no es una alerta: comprueba que coincide con lo que pagaste.','Always-on confirmation, not an alert: check it matches what you paid.'):f.status==='confirmed'?tr('Verificado por ti','Verified by you'):f.status==='clear'?tr('Sin alertas de lectura','No reading alerts'):d.wholeReceipt?tr('Puede haber productos omitidos, importes desplazados o cargos mal clasificados. Compara la lista completa con la foto y corrígela antes de confirmar.','Items may be missing, prices shifted or charges misclassified. Compare the entire list with the photo and correct it before confirming.'):f.risk?tr('La fila puede estar inclinada: comprueba en la foto que este dato pertenece a este producto o concepto.','The row may be tilted: check on the photo that this value belongs to this item or charge.'):d.mandatory&&d.kind==='quantity'?tr('Cantidad que requiere verificación independiente. Comprueba el recibo original aunque los totales coincidan.','Quantity needs independent verification. Check the original receipt even when totals match.'):tr('Comprueba este dato en la factura original.','Check this field against the original receipt.');
  }
  // Toggle button: the excerpt is decoded once on demand, then only shown or hidden.
@@ -368,6 +395,26 @@ const BillocateReview=(()=>{
   const mismatch=mismatchNotice(null);
   const status=alerts?tr(alerts+(alerts===1?' dato necesita':' datos necesitan')+' tu revisión.',alerts+(alerts===1?' item needs':' items need')+' your review.'):mismatch?tr('Los importes no cuadran todavía.','The amounts do not add up yet.'):pending?tr('Todos los productos se escanearon sin alertas. Solo confirma el total pagado.','All items were scanned with no alerts. Just confirm the paid total.'):tr('Todo verificado.','Everything verified.');
   host.append(el('h3',{tabindex:'-1'},tr('Revisión inteligente','Smart Review')),el('p',{class:alerts||mismatch?'warn':'good',role:'status','aria-live':'polite','aria-atomic':'true'},status));
+  const proposal=state.offer;
+  if(proposal){
+   const valid=()=>state?.offer===proposal&&state.bundle&&BillocateEvidence.get($('raw').value)===state.bundle&&
+    !importFailed&&!pendingFormat&&JSON.stringify(baseDraft())===proposal.snapshot&&
+    [...state.fields.values()].every(f=>!f.editing&&f.status!=='confirmed');
+   if(valid()){
+    const box=el('div',{class:'smart-item',id:'smart-grouping','data-state':'pending'});
+    box.append(el('strong',{},tr('¿Agrupar las unidades?','Group these units?')),
+     el('p',{},tr('El precio unitario parece incluido en el importe del producto.','The line amount appears to include the unit price.')));
+    for(const detail of proposal.details)box.append(el('div',{},detail));
+    const actions=el('div',{class:'smart-actions'});
+    actions.append(btn(tr('Agrupar','Group'),()=>{
+     if(!valid()||busy)return render();
+     installReceipt(proposal.result,true,state.bundle,null);focusReview();
+    }),btn(tr('Mantener por separado','Keep separate'),()=>{
+     if(state?.offer===proposal){state.offer=null;render();focusReview();}
+    }));
+    box.append(actions);host.append(box);
+   }else state.offer=null;
+  }
   mismatchNotice(host);mergeNotice(host);omittedNotice(host);
   const clear=el('details',{class:'smart-clear'});if(state.listOpen??mismatch)clear.open=true;
   clear.addEventListener('toggle',()=>{state.listOpen=clear.open;});
@@ -499,18 +546,18 @@ const BillocateReview=(()=>{
   let start=0;
   for(let j=0;j<rows.length;j++){
    const pos=start;start+=rows[j].length+1;
-   const d=/^([2-9]|[12]\d|30)\s*[x×]\s*\$?(\d{1,5})\.(\d{2})$/i.exec(rows[j].trim());
+   const d=/^([2-9]|[12]\d|30)\s*[x×@]\s*\$?(\d{1,5})\.(\d{2})$/i.exec(rows[j].trim());
    if(!d)continue;
    const prev=j?rows[j-1]:'',a=/^(.+?)\s+\$?(\d{1,5})\.(\d{2})$/.exec(prev.trim());
    if(!a)return null;
    const n=+d[1],unit=100*d[2]+Number(d[3]),amount=100*a[2]+Number(a[3]);
    if(unit<=0||n*unit!==amount)return null;
-   const matches=items.map((x,k)=>k).filter(k=>k>0&&/^[x×]$/i.test(items[k].name)&&items[k].price===unit&&items[k].qty===n&&
-    items[k-1].qty===1&&items[k-1].price===amount&&norm(items[k-1].name)===norm(a[1]));
-   if(matches.length!==1)return null;
-   const k=matches[0],source=traces[k]?.price,product=traces[k-1]?.price;
    const onLine=(field,at,len)=>field?.direct&&field.records.length===1&&field.records[0].token?.start>=at&&field.records[0].token.end<=at+len;
-   if(!onLine(source,pos,rows[j].length)||!onLine(product,pos-prev.length-1,prev.length))return null;
+   const matches=items.map((x,k)=>k).filter(k=>k>0&&/^[x×@]$/i.test(items[k].name)&&items[k].price===unit&&items[k].qty===n&&
+    items[k-1].qty===1&&items[k-1].price===amount&&norm(items[k-1].name)===norm(a[1])&&
+    onLine(traces[k]?.price,pos,rows[j].length)&&onLine(traces[k-1]?.price,pos-prev.length-1,prev.length));
+   if(matches.length!==1)return null;
+   const k=matches[0],product=traces[k-1].price;
    const at=pos+rows[j].search(/\S/);
    traces[k-1]={price:product,quantity:{rows:[{start:pos,end:pos+rows[j].length}],tokens:[{start:at,end:at+d[1].length}],direct:true,value:n}};
    items[k-1].qty=n;items[k-1].groupedDetail=true;
@@ -520,19 +567,21 @@ const BillocateReview=(()=>{
   const sum=items.reduce((v,it)=>v+it.price,0);
   if(!details.length||details.length>8||items.reduce((v,it)=>v+it.qty,0)>500||
     (sum!==p.sub&&sum+discounts!==p.sub)||sum+costs+p.tip+p.tax!==p.total)return null;
-  const result={...p,items,reviewRequired:true,structureReview:true};
+  const result={...p,items};
   Object.defineProperty(result,'sourceTrace',{value:{...trace,items:traces}});
   return {result,details};
  }
  applyReceipt=function(p){
   const active=scanCandidate||!!BillocateEvidence.get($('raw').value),bundle=BillocateEvidence.get($('raw').value);
-  if(active&&bundle&&bundle.text===$('raw').value){
-   const offer=quantityProposal(bundle.text,p);
-   if(offer&&confirm(tr('¿Agrupar estos desgloses con sus productos? El precio unitario ya está incluido. Cancelar conserva las líneas por separado.','Group these details with their items? The unit price is already included. Cancel to keep the lines separate.')+'\n\n'+offer.details.join('\n')))p=offer.result;
-  }
+  const offer=active&&bundle?quantityProposal(bundle.text,p):null;
+  installReceipt(p,active,bundle,offer);
+ };
+ function installReceipt(p,active,bundle,offer){
   state=null;baseApply(p);
   if(active){
-   state=makeState(p,bundle);invalidate();
+   state=makeState(p,bundle);
+   if(offer)state.offer={...offer,snapshot:JSON.stringify(baseDraft())};
+   invalidate();
    // Smart Review already reports what needs checking; the generic import notice
    // ("N lines... check quantities/prices") would stay yellow after everything is verified.
    const notice=$('parseStatus').children[0];if(notice&&/líneas de factura|receipt lines/.test(notice.textContent)){setMessage(notice,"");notice.hidden=true;}

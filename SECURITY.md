@@ -1,6 +1,10 @@
-# Seguridad y privacidad — Cuenta Justa v0.18 beta
+# Billocate · Seguridad y privacidad
 
-Cuenta Justa funciona en el navegador. El código de la aplicación no sube las fotos ni el texto de las facturas. Los borradores son opcionales y no guardan imágenes ni texto OCR. El OCR utiliza Tesseract.js 6.0.1, Tesseract.js-core 6.0.0 y los modelos inglés/español 4.0.0_best_int de @tesseract.js-data 1.0.0.
+La Beta 1.21 ejecuta el reconocimiento y BLC en el dispositivo. El navegador comprueba la integridad de los scripts de BLC con SHA-384. La aplicación no envía fotos, texto OCR ni correcciones para entrenamiento. El borrador opcional guarda datos de la cuenta, incluidas las asignaciones y los nombres, en el perfil local del navegador. Evita guardarlo en equipos compartidos.
+
+[GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection) registra la dirección IP al servir el sitio. Los enlaces externos y las aplicaciones que elijas al compartir tienen sus propias políticas. No publiques recibos, datos personales ni detalles sensibles de seguridad en los comentarios públicos.
+
+El motor principal es PP-OCRv6 Small con ONNX Runtime Web. Sigue pendiente la verificación independiente de los modelos frente a los archivos originales de PaddlePaddle. Los datos de integridad siguientes corresponden al motor de respaldo Tesseract.js 6.0.1.
 
 ## Dependencias fijadas y verificadas
 
@@ -27,7 +31,4 @@ No es una auditoría exhaustiva del código de terceros; se confía en el códig
 
 ## Verificación
 
-- node tests/ocr-assets.cjs (reconstruye los seis archivos y verifica huellas).
-- node tests/ocr-lifecycle.cjs (CSP y ciclo de vida).
-- node tests/regression.cjs; node tests/audit-corpus.cjs.
-- CHROME_BIN=/ruta/chromium node tests/ocr-browser.cjs (servidor local y Chromium real; datos sintéticos, sin CDN).
+La prueba de navegador de esta beta se ejecuta con Playwright y Chromium mediante `node tests/beta121.cjs`. Comprueba la carga sin conexión, la revisión de cantidades, los avisos de BLC y el acceso a los ajustes. Utiliza datos ficticios.
