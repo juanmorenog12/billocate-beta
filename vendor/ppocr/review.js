@@ -362,6 +362,9 @@ const BillocateReview=(()=>{
  function pendingCount(){return [...(state?.fields.values()||[])].filter(f=>f.status==='pending').length;}
  function focusReview(key,editing=false){
   const box=$('smart-'+key),host=$('smartReview');
+  if(key==='printedTotal'&&!editing&&box?.dataset.state==='confirmed'){
+   box.querySelector('.review-decision')?.focus({preventScroll:true});return;
+  }
   const target=editing?box?.querySelector?.('input'):host.querySelector?.('[data-state="pending"] button:not(:disabled)');
   (target||document.getElementById('paymentConfirmation')?.querySelector?.('[data-state=pending] button:not(:disabled)')||host.querySelector?.('h3'))?.focus?.();
  }
@@ -486,6 +489,14 @@ const BillocateReview=(()=>{
   if(f.error)box.append(el('p',{class:'bad'},f.error));
  }
  function incorrectButton(d,f,label){const no=btn(label||tr('Incorrecto','Incorrect'),()=>{f.editing=true;f.draft=d.value===null?'':d.kind==='quantity'?String(d.value):dec(d.value);render();focusReview(d.key,true);});no.className='smart-no';return no;}
+ function decision(box,f){
+  const editing=!!f.editing;
+  if(editing)box.dataset.editing='true';
+  const message=el('small',{class:'review-decision',tabindex:'-1'});
+  message.append(el('span',{'aria-hidden':'true'},editing?'!':'✓'),
+   editing?tr('Pendiente de corrección','Correction pending'):tr('Verificado por ti','Verified by you'));
+  box.append(message);
+ }
  function show(desc){
   const host=$('smartReview');host.replaceChildren();host.hidden=!state;if(!state)return;
   const stillVerified=state.verified&&state.bundle&&state.bundle===BillocateEvidence.get($('raw').value)&&
@@ -541,9 +552,10 @@ const BillocateReview=(()=>{
      const f=state.fields.get(m.key),box=el('div',{class:'smart-field smart-sub',id:'smart-'+m.key,'data-state':f.status});
      box.append(el('span',{class:'smart-sub-label'},m.kind==='quantity'?tr('Cantidad','Quantity'):tr('Importe','Amount')),el('span',{class:'smart-value'},m.value===null?tr('No disponible','Unavailable'):m.kind==='quantity'?String(m.value):money(m.value)));
      const row=el('div',{class:'smart-actions'});
-     if(f.editing){editing=true;editRow(m,f,box,row);}
+     if(f.editing){editing=true;decision(box,f);editRow(m,f,box,row);}
      else if(f.status==='pending'&&m.set)row.append(incorrectButton(m,f,m.kind==='quantity'?tr('Corregir cantidad','Fix quantity'):tr('Corregir importe','Fix amount')));
-     else if(f.status!=='pending')box.append(el('small',{},f.status==='confirmed'?tr('Verificado por ti','Verified by you'):tr('Sin alertas','No alerts')));
+     else if(f.status==='confirmed')decision(box,f);
+     else if(f.status==='clear')box.append(el('small',{},tr('Sin alertas','No alerts')));
      if(row.children.length)box.append(row);
      grid.append(box);
     }
@@ -571,7 +583,8 @@ const BillocateReview=(()=>{
    const f=state.fields.get(d.key),confirmKind=d.key==='printedTotal',box=el('div',{class:confirmKind?'paid-field':'smart-field',id:'smart-'+d.key,'data-state':f.status,...(confirmKind?{'data-kind':'confirm'}:{})});
    const val=d.kind==='structure'?'':d.value===null?tr('No disponible','Unavailable'):money(d.value);
    box.append(el('strong',{},d.label),el('span',{class:'smart-value'},val));
-   box.append(el('small',{},reasonText(d,f,confirmKind)));
+   if(f.editing||f.status==='confirmed')decision(box,f);
+   if(f.status!=='confirmed'&&!(confirmKind&&f.editing))box.append(el('small',{},reasonText(d,f,confirmKind)));
    if(hasEvidence(d,f))previewButton(box,()=>fieldSpans(d,f));
    const row=el('div',{class:'smart-actions'});
    if(f.editing)editRow(d,f,box,row);
@@ -580,7 +593,7 @@ const BillocateReview=(()=>{
     row.append(yes);
     if(d.set)row.append(incorrectButton(d,f));
    }else{
-    row.append(btn(tr('Marcar para revisar','Mark for review'),()=>{f.status='pending';invalidate();}));
+    row.append(btn(tr('Marcar para revisar','Mark for review'),()=>{f.status='pending';invalidate();if(confirmKind)$('smart-printedTotal')?.querySelector('.smart-yes')?.focus({preventScroll:true});}));
    }
    box.append(row);if(confirmKind){totalBox=box;continue;}
    (f.status==='pending'?host:clear).append(box);
