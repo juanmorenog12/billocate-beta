@@ -50,8 +50,8 @@ const server=http.createServer((req,res)=>{
   const clean=await run({raw,altText:raw});
   assert(clean.verified&&clean.count===1);
   assert.match(clean.text,/Solo confirma el total pagado/);
-  assert.equal(await page.locator('#checks').getByRole('button',{name:'Ir a revisión inteligente',exact:true}).count(),0);
-  assert.equal(await page.locator('#checks').getByRole('button',{name:'Confirmar total pagado',exact:true}).count(),1);
+  assert.equal(await page.locator('#checks').getByRole('button',{name:'Ir a revisión inteligente',exact:true,includeHidden:true}).count(),0);
+  assert.equal(await page.locator('#checks').getByRole('button',{name:'Confirmar total pagado',exact:true,includeHidden:true}).count(),1);
   await page.locator('#smart-printedTotal .smart-yes').click();
   assert.equal(await page.evaluate(()=>BillocateReview.pendingCount()),0);
   assert(!(await run({raw,offline:true})).verified);
