@@ -730,7 +730,18 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
   const spans=[[first,last]];
   // A following line that is itself another imported item ("2 x Espresso $10.00") is not a unit price.
   const otherRows=[...state.groups.values()].filter(x=>x!==g&&/\p{L}{2,}/u.test(x.name||'')).flatMap(x=>(x.priceTrace?.records||[]).flatMap(r=>r.rows||[]));
-  const nb=raw.indexOf('\n',last);if(nb>=0){const nl=lineAt(nb+1);if(!otherRows.some(r=>r.start<nl[1]&&r.end>nl[0]))spans.push(nl);}
+  // On a reconciled, independently classified receipt, a following directly
+  // traced summary/charge row is not evidence of a different unit count.
+  // Untraced rows and genuine unit-price details remain eligible.
+  const financialRows=state.verified&&state.reconciled&&g.priceTrace?.direct&&g.priceTrace.value===price?
+   [...state.refTrace.values(),...state.feeTrace.values()].filter(t=>t?.direct).flatMap(t=>
+    (t.records||[]).flatMap(r=>(r.rows||[]).filter(row=>r.token&&r.token.start>=row.start&&r.token.end<=row.end))):[];
+  const nb=raw.indexOf('\n',last);
+  if(nb>=0){
+   const nl=lineAt(nb+1);
+   const financial=financialRows.some(r=>r.start===nl[0]&&r.end===nl[1]);
+   if(!financial&&!otherRows.some(r=>r.start<nl[1]&&r.end>nl[0]))spans.push(nl);
+  }
   if(first>0){const pr=lineAt(first-1);if(/^\s*\d{1,2}\s*$/.test(raw.slice(pr[0],pr[1])))spans.push(pr);}
   const implies=n=>Number.isInteger(n)&&n>=2&&n<=30&&n!==qty;
   for(const [a,b] of spans){
@@ -1051,7 +1062,7 @@ function wrappedHint18(d,f,s,current){
   const alerts=pendingFields.filter(d=>d.key!=='printedTotal'&&!groupOf(d.key)).length+pendGroups.size;
   const groupCount=new Set(desc.map(d=>groupOf(d.key)).filter(Boolean)).size,okCount=desc.filter(d=>d.key!=='printedTotal'&&!groupOf(d.key)&&state.fields.get(d.key).status!=='pending').length+groupCount-pendGroups.size;
   const mismatch=mismatchNotice(null);
-  const status=stillVerified&&!alerts&&!mismatch?tr('Factura verificada.','Receipt verified.'):alerts?tr(alerts+(alerts===1?' dato necesita':' datos necesitan')+' tu revisión.',alerts+(alerts===1?' item needs':' items need')+' your review.'):mismatch?tr('Los importes no cuadran todavía.','The amounts do not add up yet.'):pending?tr('Todos los productos se escanearon sin alertas. Solo confirma el total pagado.','All items were scanned with no alerts. Just confirm the paid total.'):tr('Todo verificado.','Everything verified.');
+  const status=stillVerified&&!pending&&!mismatch?tr('Factura verificada.','Receipt verified.'):alerts?tr(alerts+(alerts===1?' dato necesita':' datos necesitan')+' tu revisión.',alerts+(alerts===1?' item needs':' items need')+' your review.'):mismatch?tr('Los importes no cuadran todavía.','The amounts do not add up yet.'):pending?tr('Todos los productos se escanearon sin alertas. Solo confirma el total pagado.','All items were scanned with no alerts. Just confirm the paid total.'):tr('Todo verificado.','Everything verified.');
   host.append(el('h3',{tabindex:'-1'},tr('Revisión inteligente','Smart Review')),el('p',{class:alerts||mismatch?'warn':'good',role:'status','aria-live':'polite','aria-atomic':'true'},status));
   const proposal=state.offer;
   if(proposal){
@@ -1292,7 +1303,7 @@ function wrappedHint18(d,f,s,current){
     document.querySelector?.('.step-button')?.click();$('paymentConfirmation')?.scrollIntoView?.({block:'center'});
    }));
    else{$('checks').append(el('p',{class:'bad'},tr('Completa la revisión inteligente antes de confirmar.','Complete Smart Review before confirming.')));
-   $('checks').append(btn(tr('Ir a revisión inteligente','Go to Smart Review'),()=>{document.querySelector?.('.step-button')?.click();$('smartReview').scrollIntoView?.({block:'start'});}));
+   if(!onlyTotal)$('checks').append(btn(tr('Ir a revisión inteligente','Go to Smart Review'),()=>{document.querySelector?.('.step-button')?.click();$('smartReview').scrollIntoView?.({block:'start'});}));
   }
   }
   show(desc);

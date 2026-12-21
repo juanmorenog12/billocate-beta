@@ -20,10 +20,10 @@ const server=http.createServer((req,res)=>{
   await page.goto(origin);
 
 
-  assert.match(await page.locator('.brandbar .tag').first().innerText(),/1\.24/);
+  assert.match(await page.locator('.brandbar .tag').first().innerText(),/1\.25 RC/);
   await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
   const ready=await page.evaluate(async()=>{
-    const w=new Worker('vendor/ppocr/worker.js?v=beta1.24');
+    const w=new Worker('vendor/ppocr/worker.js?v=beta1.25-rc');
     try{return await new Promise((resolve,reject)=>{
       w.onerror=e=>reject(Error(e.message));
       w.onmessage=({data:m})=>{if(m.kind==='result')resolve(m.value.cached);if(m.kind==='error')reject(Error(m.message))};

@@ -47,7 +47,13 @@ const server=http.createServer((req,res)=>{
   }
   const amb=await run({raw,altText:raw.replace('Tea 3.00\nSoup 5.00','Tea 5.00\nSoup 3.00')});
   assert(!amb.verified&&amb.text.includes('inclinada')&&amb.neutral);
-  assert((await run({raw,altText:raw})).verified);
+  const clean=await run({raw,altText:raw});
+  assert(clean.verified&&clean.count===1);
+  assert.match(clean.text,/Solo confirma el total pagado/);
+  assert.equal(await page.locator('#checks').getByRole('button',{name:'Ir a revisión inteligente',exact:true}).count(),0);
+  assert.equal(await page.locator('#checks').getByRole('button',{name:'Confirmar total pagado',exact:true}).count(),1);
+  await page.locator('#smart-printedTotal .smart-yes').click();
+  assert.equal(await page.evaluate(()=>BillocateReview.pendingCount()),0);
   assert(!(await run({raw,offline:true})).verified);
   const mismatch=await run({raw:raw.replace('8.50','8.51')});
   assert(!mismatch.verified&&mismatch.mismatch.includes('0.01'));
