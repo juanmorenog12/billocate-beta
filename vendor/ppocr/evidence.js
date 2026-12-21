@@ -18,7 +18,7 @@ const BillocateEvidence=(()=>{
  function originalBox(box,g){
   if(!box||!g||![box.x0,box.x1,box.y0,box.y1,box.conf,box.minConf].every(Number.isFinite)||box.x0<0||box.y0<0||box.x1>g.width||box.y1>g.height||box.x0>box.x1||box.y0>box.y1||box.minConf<0||box.minConf>1||box.conf<0||box.conf>1)return null;
   const p=[inversePoint(box.x0,box.y0,g),inversePoint(box.x1,box.y0,g),inversePoint(box.x1,box.y1,g),inversePoint(box.x0,box.y1,g)];
-  return {x0:Math.min(...p.map(v=>v.x)),y0:Math.min(...p.map(v=>v.y)),x1:Math.max(...p.map(v=>v.x)),y1:Math.max(...p.map(v=>v.y)),conf:box.conf,minConf:box.minConf,...(box.risk===true?{risk:true}:{})};
+  return {x0:Math.min(...p.map(v=>v.x)),y0:Math.min(...p.map(v=>v.y)),x1:Math.max(...p.map(v=>v.x)),y1:Math.max(...p.map(v=>v.y)),conf:box.conf,minConf:box.minConf,...(box.risk===true?{risk:true}:{}),...(box.spatial6===true?{spatial6:true}:{})};
  }
  async function preparePhoto(file,rotation,crop){
   const im=await decodePhoto(file),g=geometry(im.naturalWidth,im.naturalHeight,rotation,crop),canvas=drawCroppedImage(im,rotation,crop,2200),ctx=canvas.getContext('2d');releasePhoto(im);
@@ -61,7 +61,7 @@ const BillocateEvidence=(()=>{
   const text=merged.map(x=>x.text).join('\n'),map=[];
   merged.forEach((x,i)=>{if(i)map.push(null);map.push(...x.map);});
   if(text!==canonical||map.length!==text.length)return null;
-  return {text,map,associationRisk:pages.some(p=>p.associationRisk),altText:pages.length===1&&typeof pages[0].altText==='string'?pages[0].altText:null,photos:pages.map((p,photoIndex)=>({photoIndex,file:p.file,width:p.g.originalWidth,height:p.g.originalHeight}))};
+  return {text,map,path14:pages.length===1?pages[0].path14:[],role8:pages.length===1?pages[0].role8:[],links6:pages.length===1?pages[0].links6:[],associationRisk:pages.some(p=>p.associationRisk),altText:pages.length===1&&typeof pages[0].altText==='string'?pages[0].altText:null,photos:pages.map((p,photoIndex)=>({photoIndex,file:p.file,width:p.g.originalWidth,height:p.g.originalHeight}))};
  }
  function span(bundle,start,end){
   if(!bundle||!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<=start||end>bundle.text.length)return null;
