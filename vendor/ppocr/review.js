@@ -114,6 +114,280 @@ const BillocateReview=(()=>{
   }
   return [...roles.keys()].every(k=>lines.has(k));
  }
+// A second layout gives two adjacent prices to other names. One of the names
+// is a standalone unpriced line in the primary layout. Ask for one review.
+function displacedOrphan(p,bundle){
+ if(!bundle?.associationRisk||!bundle.altText||!p?.items?.length)return false;
+ const norm=t=>t.trim().toLowerCase().replace(/\s+/g,' ').replace(/^\d+\s+/,'');
+ const lines=bundle.text.split('\n').map(norm);
+ const name=t=>/^[\p{L} '&-]{3,}$/u.test(t)&&!/(?:sub\s*total|total|tax|tip|gratuity|change|payment|balance|cash|amount|discount)/iu.test(t);
+ const parsed=p.items.map(v=>norm(v.name));
+ let last=null;
+ for(const line of bundle.altText.split('\n')){
+  const m=/^(.+?)\s+\$?(\d+)[.,](\d\d)$/.exec(line.trim());
+  if(!m){last=null;continue;}
+  const label=norm(m[1]),price=Number(m[2])*100+Number(m[3]);
+  const k=p.items.findIndex(v=>v.price===price);
+  if(k<0||!name(label)||label===parsed[k]||!price){last=null;continue;}
+  const following=lines[lines.indexOf(label)+1]||'';
+  const orphan=name(following)&&!parsed.includes(following)&&!parsed.includes(label)&&lines.filter(l=>l===label).length===1;
+  const next=parsed[k+1]===label&&p.items[k+1]?.price!==price;
+  if(last&&last.k+1===k&&last.price!==price&&last.label!==label&&
+    (last.next&&orphan))return true;
+  last={k,price,label,orphan,next};
+ }
+ return false;
+}
+
+// A price on its own line sits between two plausible labels. Require an
+// unused, independently recognized product immediately after the price.
+// A balanced total cannot establish that each price belongs to the printed name.
+// Review only. Require an unmatched product with competing price evidence.
+// Review only. Require competing evidence spanning more than one item.
+// A dispute is a reason to review, never an instruction to replace a charge.
+// Every new geometric/derived interpretation is advisory. Even agreement
+// with the primary reader can hide the same truncated name in both readings.
+// Require one whole-receipt check, without altering the imported fields.
+function conflict16(p,b){
+ const path=b?.path14;
+ return !!(p&&Array.isArray(p.items)&&Array.isArray(path)&&path.length&&path.every(e=>e.proof16===true));
+}
+
+// Name fragments are a second reading, not an automatic replacement.
+// Even if legacy OCR agrees, require one complete review on the original photo.
+function conflict17(p,b){
+ return !!(p&&Array.isArray(p.items)&&Array.isArray(b?.path14)&&b.path14.some(e=>e.proofName17===true));
+}
+
+function conflict14(p,b){
+ const path=b?.path14,items=p?.items;
+ if(!b?.associationRisk||!Array.isArray(path)||path.some(e=>e.proof16===true)||!items||path.length!==items.length||path.length<2)return [];
+ const norm=t=>t.toLowerCase().normalize('NFKD').replace(/^\d+\s+/,'').replace(/[^\p{L}\d]/gu,'');
+ const names=items.map(x=>norm(x.name)),targets=path.map(x=>norm(x.text));
+ if(path.some((e,i)=>e.price!==items[i].price||e.start<path[i-1]?.end||!names[i]||!targets[i]))return [];
+ const conflicts=[];
+ for(let i=0;i<items.length;i++){
+  const e=path[i],a=names[i],z=targets[i];
+  // Close competing complete assignments can agree with the parser for the wrong reason.
+  if(e.margin<=4&&e.score<=1.5){conflicts.push(i);continue}
+  if(a===z||a.length<3||z.length<3)continue;
+  const partial=a.includes(z)||z.includes(a);
+  if(!partial||(e.end-e.start===2&&e.score < -3))conflicts.push(i);
+ }
+ return conflicts;
+}
+
+function chainConflict13(p,b){
+ const rows=b?.role8,items=p?.items;
+ if(!b?.associationRisk||!Array.isArray(rows)||!Array.isArray(items)||items.length<2||rows.length>140)return '';
+ const key=t=>t.trim().toLowerCase().replace(/^\d+\s+/,'').replace(/^[+*-]\s*/,'').replace(/\s+/g,' ');
+ const names=items.map(x=>key(x.name)),labels=rows.map(x=>key(x.text));
+ const unique=(xs,x)=>xs.indexOf(x)>=0&&xs.indexOf(x)===xs.lastIndexOf(x);
+ const prices=items.map(x=>x.price);
+ const alt=new Set((b.altText||'').split('\n').map(key));
+ const backed=(r,v)=>r.support?.some(s=>s.price===v&&s.score>=.5);
+ const unused=j=>unique(labels,labels[j])&&!names.includes(labels[j])&&labels[j].length>=3&&
+   !['summary','header'].includes(rows[j].role);
+ const section=/^(?:from the .+|main courses?|sides|plates|desserts|appetizers|entrees|drinks|.+ (?:menu|drinks|plates))$/;
+ const modifier=/^(?:on (?:the )?side|medium rare|well done|no .+|without .+|hold .+|less .+|light .+|.+ aside|sin .+)$/;
+ for(let i=0;i<items.length-1;i++){
+  const word=names[i],v=prices[i],j=labels.indexOf(word);
+  if(j<1||!unique(names,word)||!unique(labels,word))continue;
+  // Two apparent charges on a section and an instruction, each followed by an unused label.
+  if(!i&&j<=3&&section.test(word)&&rows[j].text===rows[j].text.toUpperCase()&&
+     unused(j+1)&&labels[j+2]===names[1]&&/^(?:add|extra|side|no|hold|light)\s/.test(names[1])&&
+     unused(j+3)&&rows[j+4]?.role==='header'&&rows[j+4].score>=.8&&
+     labels[j+5]===names[2]&&rows[j+5]?.role==='product'&&backed(rows[j+5],prices[2])&&
+     prices[0]!==prices[1]&&backed(rows[j+1],prices[0])&&rows[j+3].support?.some(s=>s.price===prices[1]&&s.score>=.25))return 'section';
+  // A wrapped product can leave a second fragment assigned to the next charge.
+  if(i>0&&rows[j].role==='continuation'&&rows[j].score>=.6&&
+     rows[j-1]?.role==='continuation'&&rows[j-1].gridPrice===prices[i-1]&&
+     labels[j-2]===names[i-1]&&unused(j+1)&&rows[j+1].role==='product'&&
+     rows[j+1].score>=.9&&rows[j+1].gridPrice===v&&backed(rows[j+1],v)&&
+     unique(prices,v)&&rows[j].gridPrice!==v&&labels[j+2]===names[i+1]&&
+     rows[j+2]?.gridPrice===prices[i+1])return 'wrapped';
+  if(!modifier.test(word)&&!(rows[j].role==='modifier'&&rows[j].score>=.8))continue;
+  let spatial=0,alternate=0;
+  for(let n=0;n<items.length-i;n++){
+   const r=rows[j+n+1],v=prices[i+n],dest=labels[j+n+1];
+   if(!r||r.role!=='product'||r.score<.75||!unique(labels,dest)||!unique(prices,v)||!(v>0))break;
+   const money=(v/100).toFixed(2);
+   if(backed(r,v))spatial++;
+   if(alt.has(dest+' '+money)||alt.has(dest+' $'+money))alternate++;
+   if(unused(j+n+1)){
+    if(n>=1&&(spatial===n+1||alternate===n+1))return 'sequence';
+    break;
+   }
+   if(names[i+n+1]!==dest||!unique(names,dest))break;
+  }
+ }
+ return '';
+}
+
+function nameConflict12(p,b){
+ if(!b?.associationRisk||!p?.items?.length||!b.role8?.length||!b.text)return '';
+ const norm=s=>s.trim().toLowerCase().replace(/^\d+\s+/,'').replace(/^[+*-]\s*/,'').replace(/\s+/g,' ');
+ const rows=b.role8,keys=rows.map(r=>norm(r.text)),names=p.items.map(x=>norm(x.name));
+ const unique=(a,k)=>a.indexOf(k)>=0&&a.indexOf(k)===a.lastIndexOf(k);
+ const unused=r=>r?.role==='product'&&unique(keys,keys[r.index])&&!names.includes(keys[r.index]);
+ const support=(r,v)=>r.support?.some(a=>a.price===v&&a.score>=.5);
+ for(let i=0;i<names.length;i++){
+  const k=names[i],v=p.items[i].price;
+  if(!v||!unique(names,k))continue;
+  // Headers can repeat even when a dish is unique. Require independent layout evidence.
+  if(i===0&&/^(?:from the .+|plates|drinks|sides|entrees|main courses?|desserts|.+ (?:menu|drinks|plates))$/.test(k)){
+   const h=keys.indexOf(k),next=rows[h+1],tail=rows[h+2];
+   if(h>=1&&h<=3&&next?.role==='product'){
+    const repeated=rows.some(t=>t.index>h&&keys[t.index]===k&&t.role==='header'&&t.score>.75);
+    const secondHeader=rows.some(t=>t.index>h&&t.role==='header'&&names.includes(keys[t.index])&&unused(rows[t.index+1])&&support(rows[t.index+1],p.items[names.indexOf(keys[t.index])].price));
+    const split=unused(next)&&tail?.role==='continuation'&&!names.includes(keys[h+2])&&tail.score>=.6&&next.score>=.7;
+    const displaced=unused(next)&&/^(?:no |hold |on the side|without )/.test(names[1]||'')&&names[1]===keys[h+2]&&rows[h+3]&&!names.includes(keys[h+3])&&rows[h+3].gridPrice===p.items[2]?.price&&rows[h+4]?.role==='product'&&keys[h+4]===names[2]&&support(rows[h+4],p.items[2]?.price);
+    if(repeated||secondHeader||split||displaced)return 'sectionEvidence';
+   }
+  }
+  if(!unique(keys,k))continue;
+  const j=keys.indexOf(k),a=rows[j],n=rows[j+1],z=rows[j+2];
+  if(!n||n.role!=='product')continue;
+  const w2=p.items[i+1]?.price;
+  if(a.role==='continuation'&&a.score>=.5&&i>0&&names[i-1]===keys[j-1]&&unused(n)&&n.score>.9&&
+     w2&&n.gridPrice===w2&&a.gridPrice===v&&z&&keys[j+2]===names[i+1]&&support(z,w2))return 'splitChain';
+  if(a.role==='continuation'&&a.score>=.6&&!k.includes(' ')&&n.score>=.8&&keys[j+1]===names[i+1]&&
+     z&&!names.includes(keys[j+2])&&keys[j+2].includes(' ')&&w2&&w2!==v&&!n.gridPrice&&!a.gridPrice&&
+     support(n,w2)&&support(a,v)&&((rows[j-1]?.role==='continuation'&&names[i-1]===keys[j-1])||support(z,w2)))return 'cascade';
+  if(a.role==='modifier'&&a.score>=.8&&unused(n)&&n.score>=.9&&support(n,v)&&!support(a,v)&&
+     /^(?:less|no|hold|without|light|sin)\s/.test(k)&&p.items.filter(x=>x.price===v).length===1)return 'alternative';
+  if(a.gridPrice===v)continue;
+  if(!i&&a.role==='header'&&a.score>=.65&&unused(n)&&a.text===a.text.toUpperCase()&&/\s/.test(k)){
+   const amount=(v/100).toFixed(2);
+   const lines=b.text.split('\n').map(norm);
+   const split=lines.some((line,t)=>line===k&&[amount,'$'+amount].includes(lines[t+1])&&lines[t+2]===keys[j+1]);
+   const alt=(b.altText||'').split('\n').map(norm).some(line=>[keys[j+1]+' '+amount,keys[j+1]+' $'+amount].includes(line));
+   if(split&&(alt||support(n,v)&&n.score>=.8))return 'heading';
+  }
+  if(a.role!=='modifier'||n.score<.85||p.items.filter(x=>x.price===v).length!==1)continue;
+  if(unused(n)&&a.score>=.6&&support(n,v)&&(!n.gridPrice||n.gridPrice===v))return 'modifier';
+  const w=p.items[i+1]?.price;
+  if(/^(no|hold|without|sin)\s/.test(k)&&names[i+1]===keys[j+1]&&w&&v!==w&&
+     unused(z)&&z.score>=.85&&!n.gridPrice&&!z.gridPrice&&support(z,w)&&
+     p.items.filter(x=>x.price===w).length===1)return 'chain';
+ }
+ return '';
+}
+
+function nameConflict11(p,b){
+ if(!b?.associationRisk||!Array.isArray(b.role8)||!p?.items?.length)return '';
+ const norm=t=>t.trim().toLowerCase().replace(/^\d+\s+/,'').replace(/^[+*-]\s*/,'').replace(/\s+/g,' ');
+ const rows=b.role8,keys=rows.map(r=>norm(r.text)),labels=p.items.map(x=>norm(x.name));
+ const raw=b.text.split('\n').map(t=>t.trim().toLowerCase().replace(/\s+/g,' '));
+ const alt=(b.altText||'').split('\n').map(norm);
+ const unused=r=>r&&!labels.includes(keys[r.index])&&r.role!=='summary'&&keys[r.index].length>=3;
+ const section=/^(?:sides|drinks|appetizers|entrees|desserts|specials|beverages|breakfast|lunch|dinner|from the .+|.+ (?:drinks|plates|specials|menu|entrees|beverages))$/;
+ for(let i=0;i<labels.length;i++){
+  const word=labels[i],price=p.items[i].price;
+  if(!price||word.length<3||labels.indexOf(word)!==labels.lastIndexOf(word))continue;
+  const amount=(price/100).toFixed(2);
+  for(const r of rows){
+   if(keys[r.index]!==word)continue;
+   const prev=rows[r.index-1],next=rows[r.index+1],after=rows[r.index+2];
+   const detached=raw.some((s,j)=>norm(s)===word&&[amount,'$'+amount].includes(raw[j+1])&&next&&norm((raw[j+2]||'').replace(/\s+\$?\d+[.,]\d\d$/,''))===keys[next.index]);
+   const other=next&&alt.some(x=>[keys[next.index]+' '+amount,keys[next.index]+' $'+amount].includes(x));
+   if(i===0&&section.test(word)&&next?.role==='product'&&
+      ((detached&&r.role==='header'&&r.score>=.7&&next.score>=.85)||
+       (other&&unused(next)&&after&&labels[1]===keys[after.index]&&alt.some(x=>x.startsWith((keys[after.index+1]||'')+' ')&&Number(x.split(' ').at(-1).replace(/\D/g,''))===p.items[1].price))))return 'section';
+   if(detached&&unused(next)&&next.role==='product'&&next.score>=.8&&r.role==='modifier'&&r.score>=.8&&r.gridPrice!==price)return 'modifier';
+   if(unused(prev)&&prev.role==='product'&&prev.gridPrice===price&&r.gridPrice!==price&&
+      (keys.indexOf(word)!==keys.lastIndexOf(word)||r.gridPrice===p.items[i+1]?.price&&r.gridPrice>0&&after&&next&&keys[next.index]===labels[i+1]))return 'offset';
+  }
+ }
+ return '';
+}
+
+function detachedConflict9(p,bundle){
+ if(!bundle?.associationRisk||!Array.isArray(bundle.role8))return false;
+ const norm=t=>t.toLowerCase().trim().replace(/^\d+\s+(?=\p{L})/u,'').replace(/^[+*-]\s*/,'').replace(/\s+/g,' ');
+ const lines=bundle.text.split('\n').map(norm),labels=p.items.map(x=>norm(x.name));
+ const unique=t=>{
+  const matches=bundle.role8.filter(r=>norm(r.text)===t);
+  return matches.length===1?matches[0]:null;
+ };
+ for(let i=1;i<lines.length-1;i++){
+  const m=/^\$?(\d+)[.,](\d\d)$/.exec(lines[i]);if(!m)continue;
+  const price=100*Number(m[1])+Number(m[2]),left=lines[i-1],right=lines[i+1];
+  const k=labels.indexOf(left),a=unique(left),b=unique(right);
+  if(!a||!b||k<0||labels.includes(right)||!price||p.items[k].price!==price||p.items.filter(x=>x.price===price).length!==1)continue;
+  if(b.role!=='product'||right.length<3||b.index!==a.index+1)continue;
+  const weight=r=>r.support.find(v=>v.price===price)?.score||0;
+  const sharedEvidence=weight(b)>.5&&weight(b)>2*weight(a)&&a.score>.8&&b.score>.8;
+  if(b.score<.90&&!sharedEvidence)continue;
+  if(a.role==='continuation'&&k>0&&norm(bundle.role8[a.index-1]?.text||'')===labels[k-1])return true;
+  if(a.role==='modifier'&&/^(?:no |without |sin |hold )/.test(left)&&a.support.every(v=>v.price!==price||v.score<.8))return true;
+ }
+ return false;
+}
+
+function roleConflict8(p,bundle){
+ if(!bundle?.associationRisk||!Array.isArray(bundle.role8)||!p?.items?.length)return false;
+ const norm=s=>s.trim().toLowerCase().replace(/^\d+\s+/,'').replace(/^[+*-]\s*/,'').replace(/\s+/g,' ');
+ const alt=(bundle.altText||'').split('\n').map(norm);
+ const labels=p.items.map(x=>norm(x.name));
+ const lookup=new Map();
+ for(const v of bundle.role8){
+  const k=norm(v.text);
+  lookup.set(k,lookup.has(k)?null:v);
+ }
+ for(let i=0;i<labels.length;i++){
+  const name=labels[i],row=lookup.get(name),price=p.items[i].price;
+  if(!price||row?.gridPrice===price||!row?.suspect||name.length<3||labels.indexOf(name)!==labels.lastIndexOf(name))continue;
+  if(p.items.filter(x=>x.price===price).length!==1)continue;
+  if(row.role==='continuation'){
+   const head=bundle.role8[row.index-1];
+   if(!head||head.role!=='product'||head.score<.90||i===0||labels[i-1]!==norm(head.text))continue;
+  }
+  const amount=(price/100).toFixed(2);
+  const other=bundle.role8.find(r=>{
+   const n=norm(r.text);
+   if(n===name||n.length<3||lookup.get(n)!==r||r.role!=='product'||r.score<.60||Math.abs(r.index-row.index)>2)return false;
+   if(labels.includes(n)&&labels[i+1]!==n&&labels[i-1]!==n)return false;
+   return (r.gridPrice===price&&r.score>=.9)||r.support.some(v=>v.price===price&&v.score>=.8)||alt.some(t=>t===n+' '+amount||t===n+' $'+amount);
+  });
+  if(other)return true;
+ }
+ return false;
+}
+function nameHint8(s,gk,label){
+ if(!s?.scan6||!s.bundle?.role8||s.scan6!==JSON.stringify(baseDraft())||
+    s.bundle!==BillocateEvidence.get($('raw').value)||[...s.fields.values()].some(f=>f.editing))return '';
+ const norm=t=>t.trim().toLowerCase().replace(/^\d+\s+/,'').replace(/\s+/g,' ');
+ const names=[...s.groups.values()].map(g=>norm(g.name||''));
+ if(names.filter(n=>n===norm(label)).length!==1)return '';
+ const roles=s.bundle.role8,found=roles.filter(v=>norm(v.text)===norm(label));
+ if(found.length!==1)return '';
+ const p=found[0],before=p.role==='continuation',q=roles[p.index+(before?-1:1)];
+ if(!q||Math.min(p.score,q.score)<.9||p.role!==(before?'continuation':'product')||q.role!==(before?'product':'continuation'))return '';
+ if(names.includes(norm(q.text))||roles.filter(v=>norm(v.text)===norm(q.text)).length!==1)return '';
+ const lines=s.bundle.text.split('\n').map(norm);
+ const j=lines.indexOf(norm(q.text)),other=lines[j+(before?1:-1)];
+ if(j<0||!other||!other.startsWith(norm(label)+' ')||!/^\$?\d+[.,]\d\d$/.test(other.slice(norm(label).length+1)))return '';
+ const full=(before?[q,p]:[p,q]).map(v=>v.text.trim()).join(' ').replace(/^\d+\s+/,'');
+ return /^[\p{L} '&-]{3,64}$/u.test(full)?full:'';
+}
+
+function shiftedChain(p,bundle){
+ if(!bundle?.altText||!Array.isArray(bundle.links6)||!p?.items||!balances(p,false))return false;
+ const key=s=>s.toLowerCase().replace(/\s+/g,' ').trim();
+ const lines=new Set(bundle.altText.split('\n').map(key));
+ const names=p.items.map(it=>key(it.name));
+ const supports=(i,delta)=>{
+  const name=names[i],value=p.items[i+delta].price;
+  if(value===p.items[i].price||!value||names.indexOf(name)!==names.lastIndexOf(name))return false;
+  return bundle.links6.some(([label,token])=>key(label)===name&&Number(token.replace(/\D/g,''))===value&&lines.has(key(label+' '+token)));
+ };
+ for(let i=1;i<p.items.length-1;i++){
+  if(supports(i,-1)&&supports(i+1,-1)||supports(i,1)&&supports(i-1,1))return true;
+ }
+ return false;
+}
+
  function competingReading(p,bundle){
   if(!bundle?.altText||!balances(p,false))return false;
   let alt;try{alt=baseParse(bundle.altText);}catch{return false;}
@@ -135,6 +409,194 @@ const BillocateReview=(()=>{
     /^\s*\d{1,2}\s+\p{L}.*,/u.test(text.slice(range.start,range.end)))return {wrapped:true};
   return {};
  }
+// Summarize a disagreement between two readings without treating either as truth.
+// Only for already mandatory whole-receipt checks; never suppress an alert.
+function pathDiff19(p,b){
+ const path=b?.path14,items=p?.items?.filter(e=>e.price>0);
+ if(!Array.isArray(path)||!path.length||!items?.length||path.some(e=>!Number.isSafeInteger(e.price)||e.price<=0||typeof e.text!=='string'||e.text.length>100)||items.some(e=>!Number.isSafeInteger(e.price)||typeof e.name!=='string'))return null;
+ const possibleSum=path.reduce((n,e)=>n+e.price,0),importedSum=items.reduce((n,e)=>n+e.price,0);
+ if(!Number.isSafeInteger(possibleSum)||!Number.isSafeInteger(importedSum))return null;
+ if(!Number.isSafeInteger(p.sub)||p.sub<=0||possibleSum!==p.sub){
+  // Without an agreeing subtotal, compare sums only if every proposed item
+  // came from an explicit L16+ proof; do not claim either sum is correct.
+  return path.every(e=>e.proof16===true)&&possibleSum!==importedSum?{kind:'sum',imported:importedSum,possible:possibleSum}:null;
+ }
+ if(path.length!==items.length)return {kind:'count',imported:items.length,possible:path.length};
+ const index=items.findIndex((e,i)=>e.price!==path[i].price);
+ if(index>=0)return {kind:'price',index:index+1,imported:items[index].price,possible:path[index].price};
+ const clean=t=>t.trim().replace(/^\d{1,3}\s+/,'').replace(/\s+\$\d+[.,]\d\d$/,'').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\d]/gu,'');
+ const names=items.map((e,i)=>({a:e.name,b:path[i].text,k:clean(e.name),z:clean(path[i].text),i:i+1})).filter(e=>e.k&&e.z&&e.k!==e.z&&e.a.length<=70&&e.b.length<=70&&/\p{L}{2}/u.test(e.b));
+ if(!names.length)return null;
+ return {kind:'name',index:names[0].i,imported:names[0].a,possible:names[0].b};
+}
+function moreSpecific19(d,f,s,current,unchanged){
+ if(!d?.wholeReceipt||f?.status!=='pending'||!s?.bundle||s.bundle!==current||!unchanged)return '';
+ const diff=s.pathDiff19;
+ const hits=(s.bundle.path14||[]).filter(e=>typeof e.text==='string'&&e.text.length<=70&&Array.isArray(e.glyphWeak19)&&e.glyphWeak19.length>0&&e.glyphWeak19.length<=3&&e.glyphWeak19.every(i=>Number.isInteger(i)&&i>=0&&i<e.text.length&&/[a-z0-9]/i.test(e.text[i])));
+ const glyphs=hits.slice(0,2).map(e=>{
+  const chars=[...new Set(e.glyphWeak19.map(i=>e.text[i]))].join(', ');
+  return '«'+e.text+'» ('+chars+')';
+ }).join('; ');
+ const check=tr(' Comprueba la foto; ninguna lectura ha modificado los productos.',' Check the photo; neither reading has changed the imported items.');
+ let message='';
+ if(diff?.kind==='sum')message=tr('Las lecturas discrepan en la suma de los productos con importe: '+(diff.imported/100).toFixed(2)+' frente a '+(diff.possible/100).toFixed(2)+'.','The readings disagree on the sum of priced items: '+(diff.imported/100).toFixed(2)+' versus '+(diff.possible/100).toFixed(2)+'.');
+ if(diff?.kind==='count')message=tr('Las lecturas discrepan en la cantidad de líneas con importe: '+diff.imported+' importadas frente a '+diff.possible+' posibles.','The readings disagree on the number of priced lines: '+diff.imported+' imported versus '+diff.possible+' possible.');
+ if(diff?.kind==='price')message=tr('Las lecturas discrepan en el importe de la línea '+diff.index+': '+(diff.imported/100).toFixed(2)+' frente a '+(diff.possible/100).toFixed(2)+'.','The readings disagree on the amount of line '+diff.index+': '+(diff.imported/100).toFixed(2)+' versus '+(diff.possible/100).toFixed(2)+'.');
+ if(diff?.kind==='name')message=tr('Posible diferencia en el nombre de la línea '+diff.index+': «'+diff.imported+'» frente a «'+diff.possible+'».','Possible name difference on line '+diff.index+': “'+diff.imported+'” versus “'+diff.possible+'”.');
+ if(glyphs)message+=(message?' ':'')+tr('Caracteres de lectura dudosa: '+glyphs+'.','Uncertain OCR characters: '+glyphs+'.');
+
+ return message?message+check:'';
+}
+
+// A printed two-fragment item name can be truncated while the amounts reconcile.
+// Require an exact positive price sequence and an independently solved path
+// with a strong margin. Do not turn common standalone modifiers into warnings.
+function missingFragment19(p,b,delta){
+ if(delta?.kind!=='name'||!Array.isArray(b?.role8)||!Array.isArray(b?.path14))return false;
+ const e=b.path14[delta.index-1];
+ if(!e||!Number.isInteger(e.start)||!Number.isInteger(e.end)||e.end!==e.start+2||!Number.isFinite(e.margin)||e.margin<4||e.proof16||e.proofName17)return false;
+ const [a,z]=b.role8.slice(e.start,e.end);
+ if(!a||!z||a.role!=='product'||z.role!=='continuation'||!a.text||!z.text)return false;
+ const key=t=>String(t||'').trim().replace(/^\d{1,3}\s+/,'').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\d]/gu,'');
+ const x=key(a.text),y=key(z.text),imported=key(delta.imported);
+ if(x.length<2||y.length<2||key(e.text)!==x+y||key(delta.possible)!==x+y||!(imported===x||imported===y))return false;
+ const omitted=imported===x?z.text:a.text;
+ if(!/^[\p{L}][\p{L} '&’-]{1,45}$/u.test(omitted.trim())||
+ /^(?:no|without|with|extra|add|side|hold|less|sin|con)\b/i.test(omitted.trim())||/^(?:plain|regular|small|medium|large|hot|cold|mild|spicy|unsweetened|sweetened|to go|dine in|normal)$/i.test(omitted.trim()))return false;
+ return b.role8.filter(r=>key(r.text)===key(omitted)).length===1;
+}
+
+// Explicit printed unit × quantity evidence. A candidate amount is not a
+// quantity clue by itself; require exact multiplication and a unique name row.
+function printedQuantity20(text,name,price,derived){
+ if(typeof text!=='string'||typeof name!=='string'||!Number.isSafeInteger(price)||price<=0)return null;
+ const norm=t=>t.trim().replace(/\s+/g,' ').toLowerCase();
+ const cents=t=>{const m=/^\$?(\d{1,6})[.,](\d{2})$/.exec(t);return m?+m[1]*100+ +m[2]:null;};
+ const rows=text.split('\n').map(x=>x.trim()),hits=[];
+ const equal=t=>norm(t.replace(/^(?:[1-9]|[12]\d|30)\s+(?=[\p{L}#])/u,''))===norm(name);
+ for(let i=0;i<rows.length;i++){
+  const row=rows[i];
+  // Explicit unit-price, quantity, gross-value table with independently proved net route.
+  const gross=/^(.+?)\s+\$?(\d{1,6}[.,]\d{2})\s+[x×]([1-9]|[12]\d|30)\s+\$?(\d{1,6}[.,]\d{2})$/i.exec(row);
+  if(derived&&gross&&equal(gross[1])&&cents(gross[2])*+gross[3]===price&&cents(gross[4])>=price)hits.push(+gross[3]);
+  // Unit/quantity details on the immediately following physically printed row.
+  const last=/^(.+?)\s+\$?(\d{1,6}[.,]\d{2})$/.exec(row);
+  const detail=/^([1-9]|[12]\d|30)\s*[@x×]\s*\$?(\d{1,6}[.,]\d{2})(?:\s*\/\s*[\p{L}\d ]{1,15})?$/iu.exec(rows[i+1]||'');
+  if(last&&detail&&equal(last[1])&&cents(last[2])===price&&+detail[1]*cents(detail[2])===price)hits.push(+detail[1]);
+  // Name-only row immediately followed by explicit quantity, unit and line total.
+  const table=/^([1-9]|[12]\d|30)\s+\$?(\d{1,6}[.,]\d{2})\s+\$?(\d{1,6}[.,]\d{2})$/.exec(rows[i+1]||'');
+  if(table&&equal(row)&&+table[1]*cents(table[2])===price&&cents(table[3])===price)hits.push(+table[1]);
+ }
+ return hits.length===1?hits[0]:null;
+}
+// A complete alternative list is an offer, never an automatic import.
+// Do not invent summary amounts or silently discard zero-price items.
+function retrySummary21(p,bundle,path,sum){
+ const proof=path?.[0]?.retrySummary21;
+ if(!proof||proof.kind!=='calibrated-column'||bundle?.photos?.length!==1||path.length<3||
+  !path.every((e,i)=>e.retry17===true&&e.proof16===true&&(!i||!e.retrySummary21))||
+  p.fees.length||p.tip!==0||p.paymentTotal!==undefined||p.formatChoices||
+  ![proof.sub,proof.tax,proof.total].every(n=>Number.isSafeInteger(n)&&n>=0)||proof.sub<=0||
+  proof.sub!==sum||proof.sub+proof.tax!==proof.total||!Number.isSafeInteger(proof.total)||
+  ['sub','tax','total'].every(k=>p[k]===proof[k]))return null;
+ return {sub:proof.sub,tax:proof.tax,total:proof.total};
+}
+function productProposal20(p,bundle,structural){
+ if(!structural||!p||!bundle||bundle.photos?.length!==1||p.proposal20||p.formatChoices||p.paymentTotal!==undefined||
+   !Array.isArray(p.items)||!p.items.length||p.items.length>60||!p.sourceTrace||
+   !Array.isArray(p.fees)||p.fees.some(f=>f.type!=='fixed'||!Number.isSafeInteger(f.value))||
+   ![p.tax,p.tip].every(x=>Number.isSafeInteger(x)&&x>=0))return null;
+ const path=bundle.path14,roles=bundle.role8;
+ if(!Array.isArray(path)||path.length<2||path.length>40||!Array.isArray(roles))return null;
+ if(p.items.some(x=>!Number.isSafeInteger(x.price)||x.price<0||!Number.isInteger(x.qty)||x.qty<1||x.qty>30||typeof x.name!=='string'||!x.name.trim()||x.name.length>100))return null;
+ const sum=path.reduce((s,x)=>s+x.price,0);
+ if(!Number.isSafeInteger(sum)||sum<=0)return null;
+ const hasSub=p.sourceTrace.sub?.direct===true&&p.sourceTrace.sub.value===p.sub&&Number.isSafeInteger(p.sub)&&p.sub>0;
+ const bySub=hasSub&&p.sub===sum;
+ const byTotal=p.sub===null&&p.sourceTrace.total?.direct===true&&p.sourceTrace.total.value===p.total&&Number.isSafeInteger(p.total)&&p.total>0&&
+  path.every(e=>e.proof16===true)&&sum+p.tax+p.tip+p.fees.reduce((s,f)=>s+f.value,0)===p.total;
+ const summary21=retrySummary21(p,bundle,path,sum);
+ if(!bySub&&!byTotal&&!summary21)return null;
+ const delta=pathDiff19(p,bundle)||(summary21?{kind:"summary"}:null);
+ if(!delta)return null;
+ const clean=t=>String(t||'').trim().normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\d]/gu,'');
+ const prefix=t=>/^([1-9]|[12]\d|30)\s*(?:[x×]\s+|\s+)(?=[\p{L}#])/iu.exec(t);
+ const list=[],old=p.items.filter(x=>x.price>0);
+ for(let i=0;i<path.length;i++){
+  const e=path[i];
+  if(!Number.isSafeInteger(e.price)||e.price<=0||typeof e.text!=='string'||e.text.length>100||!e.text.trim()||
+     !Number.isInteger(e.start)||!Number.isInteger(e.end)||e.start<0||e.end<=e.start||e.end>roles.length||e.start<(path[i-1]?.end||0)||
+     (e.retry17&&!summary21)||(!e.proof16&&!e.proofName17&&!(Number.isFinite(e.margin)&&e.margin>=2.5)))return null;
+  const slice=roles.slice(e.start,e.end);
+  if(slice.some(r=>typeof r?.text!=='string')||!slice.length)return null;
+  const raw=slice.map(r=>r.text.trim()).join(' '),m=prefix(e.text.trim()),name=m?e.text.trim().slice(m[0].length).trim():e.text.trim();
+  if(!/\p{L}{2}/u.test(name)||!name||name.length>100)return null;
+  // Match printed role text, allowing established L17/L18 name reconstructions.
+  const rawKey=clean(raw),nameKey=clean(name);
+  if(!nameKey||(!rawKey.includes(nameKey)&&!e.proofName17))return null;
+  // Do not offer a renamed item by absorbing an adjacent standalone section
+  // header or modifier when the existing list already contains that item.
+  const fragment=t=>t.trim().replace(/^\d{1,2}\s+/,'');
+  const category=/^(?:sides|drinks|beverages|appetizers|starters|entrees|mains|desserts|specials|breakfast|lunch|dinner|salads|sandwiches)$/i;
+  const modifier=/^(?:plain|regular|small|medium|large|hot|cold|mild|spicy|unsweetened|sweetened|to go|dine in|normal)$/i;
+  const parts=slice.map(r=>fragment(r.text));
+  if(!e.proofName17&&parts.length>1&&p.items.some(x=>x.price===e.price&&parts.some(t=>clean(t)===clean(x.name))&&clean(x.name)!==nameKey)&&parts.some(t=>clean(t)!==nameKey&&nameKey.includes(clean(t))&&(category.test(t)||modifier.test(t)||/^(?:no|without|with|extra|add|side|hold|less|sin|con)\b/i.test(t))))return null;
+  const matches=p.items.map((x,k)=>({x,k})).filter(({x})=>clean(x.name)===nameKey&&x.price===e.price);
+  const zeroMatch=p.items.map((x,k)=>({x,k})).filter(({x})=>clean(x.name)===nameKey&&x.price===0);
+  let qty=null,qtySource='manual';
+  if(m){qty=Number(m[1]);qtySource='printed-prefix';}
+  else if(matches.length===1){qty=matches[0].x.qty;qtySource='imported';}
+  else if(zeroMatch.length===1){qty=zeroMatch[0].x.qty;qtySource='imported-zero';}
+  else{
+   // A matching price at the same sequence position and a strict name fragment
+   // can carry over the old quantity as a suggestion, not as proof.
+   const a=old.length===path.length?old[i]:null,ak=clean(a?.name);
+   if(a&&a.price===e.price&&ak.length>=3&&nameKey.includes(ak)){qty=a.qty;qtySource='imported-fragment';}
+  }
+  const explicit=printedQuantity20(bundle.text,name,e.price,e.derivedNet16===true);if(explicit!==null){qty=explicit;qtySource='printed-unit-detail';}
+  list.push({name,price:e.price,qty,qtySource,raw});
+ }
+ const before=old.map(x=>[clean(x.name),x.price]);
+ if(!summary21&&JSON.stringify(before)===JSON.stringify(list.map(x=>[clean(x.name),x.price])))return null;
+ // Keep every zero-price item, except a uniquely matched zero row promoted to
+ // a priced item by the new route. The preview explicitly lists kept/promoted.
+ const zero=[],promoted=[];
+ for(const x of p.items.filter(x=>x.price===0)){
+  const k=clean(x.name);
+  if(k&&list.filter(e=>clean(e.name)===k).length===1&&p.items.filter(e=>clean(e.name)===k).length===1)promoted.push({...x});
+  else zero.push({...x});
+ }
+ return {p,bundle,list,zero,promoted,sum,basis:summary21?'retry-summary':bySub?'subtotal':'total',...(summary21?{summary21}:{}),delta,original:JSON.stringify(p),originalTrace:JSON.stringify(p.sourceTrace)};
+}
+function buildProductResult20(offer,names,quantities){
+ if(!offer||!Array.isArray(names)||!Array.isArray(quantities)||names.length!==offer.list.length||quantities.length!==offer.list.length||
+   JSON.stringify(offer.p)!==offer.original||JSON.stringify(offer.p.sourceTrace)!==offer.originalTrace)return null;
+ const list=[];
+ for(const [i,e] of offer.list.entries()){
+  const name=typeof names[i]==='string'?names[i].trim():'',q=String(quantities[i]??'').trim();
+  if(!name||name.length>100||!/[\p{L}\d]/u.test(name)||/[\r\n]/.test(name)||!/^([1-9]|[12]\d|30)$/.test(q)||!Number.isSafeInteger(e.price)||e.price<=0)return null;
+  list.push({name,price:e.price,qty:Number(q)});
+ }
+ const items=[...list,...offer.zero.map(x=>({...x}))];
+ if(items.reduce((s,e)=>s+e.qty,0)>500||items.reduce((s,e)=>s+e.price,0)!==offer.sum)return null;
+ const p=offer.p,result={...p,items,fees:p.fees.map(f=>({...f})),notes:[...p.notes],ignored:[...p.ignored],reviewRequired:true,structureReview:true,proposal20:true};
+ // The alternate route is not the parser's direct provenance. Never forge a
+ // source trace. Leave all product fields for independent confirmation.
+ const traces=items.map(e=>({price:{value:e.price,direct:false,records:[]},quantity:{value:e.qty,direct:false,rows:[],tokens:[]}}));
+ const trace={...p.sourceTrace,items:traces};
+ if(offer.summary21){
+  const current=retrySummary21(p,offer.bundle,offer.bundle.path14,offer.sum);
+  if(!current||JSON.stringify(current)!==JSON.stringify(offer.summary21))return null;
+  for(const k of ['sub','tax','total']){result[k]=current[k];trace[k]={value:current[k],direct:false,records:[]};}
+ }
+ Object.defineProperty(result,'sourceTrace',{value:trace});
+ return result;
+}
+function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
+ return !!(offer&&s?.productOffer20===offer&&s.bundle===current&&offer.bundle===current&&offer.snapshot===snapshot&&!blocked&&!assigned&&
+    [...s.fields.values()].every(f=>!f.editing&&f.status!=='confirmed'));
+}
+
  function makeState(p,bundle,restored=false){
   const s={bundle,fields:new Map(),groups:new Map(),itemGroups:new Map(),feeKeys:new WeakMap(),feeTrace:new Map(),refTrace:new Map(),next:0,structure:null,restored,force:!!p?.reviewRequired,quantityWarning:false,structuralRisk:!!p?.structureReview};
   let offset=0;
@@ -175,7 +637,20 @@ const BillocateReview=(()=>{
   if(conflict||!s.verified&&[...s.groups.values()].some(g=>g.doubt?.wrapped))s.force=s.structuralRisk=true;
   if(p&&bundle?.associationRisk&&!s.tiltSettled&&!associationCovered(p,bundle))s.force=s.structuralRisk=true;
   // Beta 1.14: a structural doubt is ONE whole-receipt check, not every field marked pending.
+  // Preserve every individual baseline check. Represent the new shared ambiguity once.
+  s.check14=s.verified?conflict14(p,bundle):[];
+  if(s.verified&&(s.check14.length||shiftedChain(p,bundle)||displacedOrphan(p,bundle)||roleConflict8(p,bundle)||detachedConflict9(p,bundle)||nameConflict11(p,bundle)||nameConflict12(p,bundle)||chainConflict13(p,bundle))){
+   s.verified=false;s.force=s.structuralRisk=s.shifted6=true;
+  }
+  if(conflict16(p,bundle)||conflict17(p,bundle)){
+   s.verified=false;s.force=s.structuralRisk=true;
+   s.direct16=true;
+  }
   if(s.force)s.structuralRisk=true;
+  const delta19=pathDiff19(p,bundle);
+  if(!s.structuralRisk&&missingFragment19(p,bundle,delta19)){s.verified=false;s.force=s.structuralRisk=true;s.direct16=true;}
+  if(s.structuralRisk)s.pathDiff19=delta19;
+  if(p?.proposal20){s.verified=false;s.force=s.structuralRisk=true;}
   return s;
  }
  function altSettles(p,bundle){
@@ -333,7 +808,7 @@ const BillocateReview=(()=>{
   }
   const structural=signature([Array.from(members.keys()),enabled,activeFees.map(f=>s.feeKeys.get(f))]);
   if(s.structure===null)s.structure=structural;
-  if(s.structuralRisk)list.push({key:'receipt-layout',label:tr('Revisa todos los productos y cargos','Review all items and charges'),value:0,kind:'structure',wholeReceipt:true,sig:signature([structural,items.map(it=>[it.id,it.name,it.price,it.qty]),activeFees.map(f=>[f.name,f.value,f.type]),...['tax','tip','printedSub','printedTotal'].map(id=>$(id).value),chargeMode('tax'),chargeMode('tip')])});
+  if(s.structuralRisk)list.push({key:'receipt-layout',shifted6:s.shifted6,label:s.shifted6?tr('Comprueba qué precio corresponde a cada producto','Check which price belongs to each item'):tr('Revisa todos los productos y cargos','Review all items and charges'),value:0,kind:'structure',wholeReceipt:true,sig:signature([structural,items.map(it=>[it.id,it.name,it.price,it.qty]),activeFees.map(f=>[f.name,f.value,f.type]),...['tax','tip','printedSub','printedTotal'].map(id=>$(id).value),chargeMode('tax'),chargeMode('tip')])});
   if(structural!==s.structure||s.fields.has('structure'))list.push({key:'structure',label:tr('Productos o cargos añadidos/eliminados','Items or charges added/removed'),value:0,kind:'structure',sig:structural});
   return list;
  }
@@ -441,6 +916,18 @@ const BillocateReview=(()=>{
    const box=el('div',{class:'smart-field',id:'smart-mismatch','data-state':'pending'});
    box.append(el('strong',{},tr('La factura no cuadra','The bill does not add up')));
    out.forEach(t=>box.append(el('p',{class:'warn'},t)));
+   if(state?.scan6&&state.bundle?.map&&state.bundle===BillocateEvidence.get($('raw').value)&&state.scan6===JSON.stringify(baseDraft())&&
+      ![...state.fields.values()].some(f=>f.editing||f.status==='confirmed')){
+    let count=0;
+    for(const [key,g] of state.groups){
+     const rec=g.priceTrace?.records;
+     if(!g.priceTrace?.direct||rec?.length!==1||!rec[0].token)continue;
+     const t=rec[0].token,spans=state.bundle.map.slice(t.start,t.end);
+     if(!spans.length||!spans.every(x=>x?.spatial6&&x.minConf>=THRESHOLD))continue;
+     const hint=el('small',{'data-spatial':key},tr('Comprueba en la foto si el precio corresponde a «','Check the photo to see whether the price belongs to “')+g.name+tr('».','”.'));
+     box.append(hint);if(++count===2)break;
+    }
+   }
    box.append(el('small',{},tr('Puede faltar o sobrar un producto o cargo, o haber un importe mal leído. Abre «Ver productos e importes leídos» y compáralos con la foto.','An item or charge may be missing or extra, or an amount misread. Open «View items and amounts read» and compare them with the photo.')));
    host.append(box);
   }
@@ -462,7 +949,27 @@ const BillocateReview=(()=>{
   lines.slice(0,12).forEach(l=>box.append(el('div',{},l)));
   host.append(box);
  }
+// More specific guidance, scoped to the current scan and unresolved structure.
+// Names/amounts are displayed as advisory text only, never applied to the bill.
+function wrappedHint18(d,f,s,current){
+ if(!d?.wholeReceipt||f?.status!=='pending'||!s?.bundle||s.bundle!==current)return '';
+ const hits=s.bundle.path14?.filter(e=>e.wrappedGroup18===true&&e.proofName17===true&&typeof e.text==='string'&&e.text.length<=60&&Number.isSafeInteger(e.price)&&e.price>0)||[];
+ if(hits.length!==1)return '';
+ const e=hits[0],label=e.text.trim(),amount=(e.price/100).toFixed(2);
+ if(!label)return '';
+ return tr('Posible producto: «'+label+'» ('+amount+'). Un nombre puede estar reemplazado por sus modificadores. Comprueba ambas líneas en la foto y corrige solo si corresponde.','Possible item: “'+label+'” ('+amount+'). A product name may have been replaced by its modifiers. Check both lines in the photo and correct only if appropriate.');
+}
+
  function reasonText(d,f,confirmKind){
+  const wrapped18=wrappedHint18(d,f,state,BillocateEvidence.get($('raw').value));if(wrapped18)return wrapped18;
+  const specific19=moreSpecific19(d,f,state,BillocateEvidence.get($('raw').value),!!d.wholeReceipt&&f.status==='pending'&&!!state?.scan6&&state.scan6===JSON.stringify(baseDraft()));if(specific19)return specific19;
+  if(d.wholeReceipt&&f.status==='pending'&&state?.direct16)return tr('Una segunda lectura encontró posibles diferencias o detalles adicionales. Comprueba los nombres, precios y cargos en la foto antes de confirmar.','A second reading found possible differences or additional details. Check names, prices and charges against the photo before confirming.');
+
+  if(d.shifted6&&f.status==='pending'&&state?.check14?.length&&state.scan6===JSON.stringify(baseDraft())&&state.bundle===BillocateEvidence.get($('raw').value)){
+   const list=state.check14.slice(0,3).map(i=>'#'+(i+1)+' ('+(state.bundle.path14[i].price/100).toFixed(2)+')').join(', ');
+   return tr('Revisa en la foto qué producto corresponde a cada importe. Empieza por '+list+'. El total cuadra aunque los nombres puedan estar desplazados.','Match each amount to its item in the photo. Start with '+list+'. The total can match even if names are shifted.');
+  }
+  if(d.shifted6&&f.status==='pending')return tr('El total cuadra. Comprueba en la foto que cada precio corresponda al producto indicado.','The total matches. Check the photo to make sure each price belongs to the listed item.');
   if(d.wrapped&&f.status==='pending')return tr('El nombre puede ocupar dos líneas. Comprueba a qué producto corresponden la cantidad y el importe.','The name may span two lines. Check which item the quantity and amount belong to.');
   if(d.blc&&f.status==='pending')return tr('BLC detectó que esta línea podría no ser un producto. Compárala con la foto. Si corresponde a un cargo o a un pago, corrige la lista de productos.','BLC flagged this line as a possible non-item. Compare it with the photo. If it is a charge or payment, edit the item list.');
   return confirmKind&&f.status==='pending'?tr('Confirma que coincide con lo que pagaste.','Confirm this matches what you paid.'):f.status==='confirmed'?tr('Verificado por ti','Verified by you'):f.status==='clear'?tr('Sin alertas de lectura','No reading alerts'):d.wholeReceipt?tr('Puede haber productos omitidos, importes desplazados o cargos mal clasificados. Compara la lista completa con la foto y corrígela antes de confirmar.','Items may be missing, prices shifted or charges misclassified. Compare the entire list with the photo and correct it before confirming.'):f.risk?tr('La fila puede estar inclinada: comprueba en la foto que este dato pertenece a este producto o concepto.','The row may be tilted: check on the photo that this value belongs to this item or charge.'):d.mandatory&&d.kind==='quantity'?tr('Cantidad que requiere verificación independiente. Comprueba el recibo original aunque los totales coincidan.','Quantity needs independent verification. Check the original receipt even when totals match.'):tr('Comprueba este dato en la factura original.','Check this field against the original receipt.');
@@ -486,6 +993,48 @@ const BillocateReview=(()=>{
   if(f.error)box.append(el('p',{class:'bad'},f.error));
  }
  function incorrectButton(d,f,label){const no=btn(label||tr('Incorrecto','Incorrect'),()=>{f.editing=true;f.draft=d.value===null?'':d.kind==='quantity'?String(d.value):dec(d.value);render();focusReview(d.key,true);});no.className='smart-no';return no;}
+ function showProductOffer20(host){
+  const offer=state?.productOffer20;if(!offer)return;
+  const valid=()=>validProductOffer20(offer,state,BillocateEvidence.get($('raw').value),JSON.stringify(baseDraft()),importFailed||!!pendingFormat,items.some(it=>it.assigned?.length));
+  if(!valid()){state.productOffer20=null;return;}
+  const box=el('div',{class:'smart-item',id:'smart-product-proposal20','data-state':'pending'});
+  box.append(el('strong',{},offer.summary21?tr('Otra lectura de productos y resumen','Alternative reading of items and summary'):tr('Otra interpretación de los productos','Alternative reading of items')),
+   el('p',{class:'warn'},offer.summary21?tr('Compara todos los importes con la foto. Nada cambia sin tu autorización. Propina y cargos se conservan.','Compare every amount with the photo. Nothing changes without approval. Tip and fees stay unchanged.'):tr('Compara con la foto. Nada se cambiará sin tu autorización. Los impuestos, propina, cargos y totales impresos se conservan.','Compare with the photo. Nothing changes without your approval. Tax, tip, fees and printed totals stay unchanged.')));
+  const old=el('details',{});old.append(el('summary',{},tr('Lista importada actualmente','Currently imported items')));
+  for(const e of offer.p.items)old.append(el('div',{},e.qty+' × '+e.name+' — '+money(e.price)));
+  box.append(old);
+  const fields=[];
+  for(const [i,e] of offer.list.entries()){
+   const row=el('div',{class:'smart-field'});
+   row.append(el('span',{},tr('Línea '+(i+1)+' · Importe: ','Line '+(i+1)+' · Amount: ')+money(e.price)));
+   const name=el('input',{type:'text',value:e.name,maxlength:'100','aria-label':tr('Nombre del producto '+(i+1),'Item name '+(i+1))});
+   const qty=el('input',{type:'number',min:'1',max:'30',step:'1',value:e.qty===null?'':String(e.qty),'aria-label':tr('Cantidad del producto '+(i+1),'Item quantity '+(i+1)),placeholder:tr('Cantidad','Quantity')});
+   row.append(name,qty,el('small',{},e.qty===null?tr('Introduce la cantidad que figura en la foto.','Enter the quantity printed in the photo.'):tr('Comprueba la cantidad sugerida.','Verify the suggested quantity.')));
+   fields.push({name,qty});box.append(row);
+  }
+  if(offer.zero.length)box.append(el('small',{},tr('Líneas sin coste conservadas: ','Zero-price lines kept: ')+offer.zero.map(x=>x.name).join(', ')));
+  if(offer.promoted.length)box.append(el('small',{},tr('Líneas sin coste que ahora figuran con importe: ','Zero-price lines now included with an amount: ')+offer.promoted.map(x=>x.name).join(', ')));
+  box.append(el('p',{},tr('Suma de productos propuesta: ','Proposed item sum: ')+money(offer.sum)));
+  if(offer.summary21)for(const [k,label] of [['sub',tr('Subtotal','Subtotal')],['tax',tr('Impuesto','Tax')],['total',tr('Total impreso','Printed total')]]){
+   box.append(el('p',{},label+': '+(offer.p[k]===null?tr('No detectado','Not detected'):money(offer.p[k]))+' → '+money(offer.summary21[k])));
+  }
+  const summaryOk=offer.summary21?el('input',{type:'checkbox','aria-label':tr('Verifiqué subtotal, impuesto y total en la foto','I verified subtotal, tax and total in the photo')}):null;
+  if(summaryOk){const l=el('label',{});l.append(summaryOk,document.createTextNode(tr(' Verifiqué subtotal, impuesto y total en la foto.',' I verified subtotal, tax and total in the photo.')));box.append(l);}
+  const ok=el('input',{type:'checkbox','aria-label':tr('Comparé los nombres, cantidades e importes con el recibo','I compared names, quantities and amounts with the receipt')});
+  const label=el('label',{});label.append(ok,document.createTextNode(tr(' Comparé los nombres, cantidades e importes con el recibo.',' I compared names, quantities and amounts with the receipt.')));box.append(label);
+  const error=el('small',{class:'bad','role':'status'});
+  const result=()=>buildProductResult20(offer,fields.map(x=>x.name.value),fields.map(x=>x.qty.value));
+  const apply=btn(offer.summary21?tr('Usar productos y resumen propuestos','Use proposed items and summary'):tr('Usar esta lista de productos','Use this item list'),()=>{
+   if(busy||!valid()||!ok.checked||(summaryOk&&!summaryOk.checked))return;
+   const next=result();if(!next){error.textContent=tr('Comprueba nombres y cantidades.','Check names and quantities.');return;}
+   state.productOffer20=null;installReceipt(next,true,offer.bundle,null,false);focusReview();
+  });
+  const keep=btn(tr('Conservar la lista actual','Keep current list'),()=>{if(state?.productOffer20!==offer)return;state.productOffer20=null;render();focusReview();});
+  const sync=()=>{apply.disabled=busy||!valid()||!ok.checked||(summaryOk&&!summaryOk.checked)||!result();};
+  for(const x of fields){x.name.oninput=x.qty.oninput=()=>{ok.checked=false;sync();};}ok.onchange=sync;if(summaryOk)summaryOk.onchange=sync;
+  sync();const actions=el('div',{class:'smart-actions'});actions.append(apply,keep);box.append(error,actions);host.append(box);
+ }
+
  function show(desc){
   const host=$('smartReview');host.replaceChildren();host.hidden=!state;if(!state)return;
   const stillVerified=state.verified&&state.bundle&&state.bundle===BillocateEvidence.get($('raw').value)&&
@@ -522,6 +1071,7 @@ const BillocateReview=(()=>{
     box.append(actions);host.append(box);
    }else state.offer=null;
   }
+  showProductOffer20(host);
   mismatchNotice(host);mergeNotice(host);omittedNotice(host);
   const clear=el('details',{class:'smart-clear'});if(state.listOpen??mismatch)clear.open=true;
   clear.addEventListener('toggle',()=>{state.listOpen=clear.open;});
@@ -535,6 +1085,8 @@ const BillocateReview=(()=>{
     const members=desc.filter(x=>groupOf(x.key)===gk);members.forEach(x=>done.add(x.key));
     const isPending=pendGroups.has(gk),card=el('div',{class:'smart-item',id:'smart-item-'+gk,'data-state':isPending?'pending':members.every(x=>state.fields.get(x.key).status==='confirmed')?'confirmed':'clear'});
     card.append(el('strong',{class:'smart-item-name'},d.itemName||''));
+    const possible8=nameHint8(state,gk,d.itemName||'');
+    if(possible8)card.append(el('small',{'data-name8':gk},tr('Posible nombre completo · ','Possible full name · ')+possible8));
     const grid=el('div',{class:'smart-item-values'});card.append(grid);
     let editing=false;
     for(const m of members){
@@ -703,12 +1255,14 @@ const BillocateReview=(()=>{
   const offer=active&&bundle?quantityProposal(bundle.text,p):null;
   installReceipt(p,active,bundle,offer);
  };
- function installReceipt(p,active,bundle,offer){
+ function installReceipt(p,active,bundle,offer,allowProduct=true){
   state=null;baseApply(p);
   if(active){
    state=makeState(p,bundle);
+   if(bundle)state.scan6=JSON.stringify(baseDraft());
    if(state.verified){ocrReviewRequired=false;ocrQuantityReview=false;state.original=JSON.stringify(baseDraft());}
    if(offer)state.offer={...offer,snapshot:JSON.stringify(baseDraft())};
+   if(allowProduct&&!offer&&bundle){const product=productProposal20(p,bundle,state.structuralRisk);if(product)state.productOffer20={...product,snapshot:JSON.stringify(baseDraft())};}
    invalidate();
    // Smart Review already reports what needs checking; the generic import notice
    // ("N lines... check quantities/prices") would stay yellow after everything is verified.
