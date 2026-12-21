@@ -587,7 +587,7 @@ function buildProductResult20(offer,names,quantities){
  if(offer.summary21){
   const current=retrySummary21(p,offer.bundle,offer.bundle.path14,offer.sum);
   if(!current||JSON.stringify(current)!==JSON.stringify(offer.summary21))return null;
-  for(const k of ['sub','tax','total']){result[k]=current[k];trace[k]={value:current[k],direct:false,records:[]};}
+  for(const k of ['sub','tax','total']){result[k]=current[k];trace[k]={value:current[k],direct:false,records:[],proposedSummary:true};}
  }
  Object.defineProperty(result,'sourceTrace',{value:trace});
  return result;
@@ -794,7 +794,7 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
   const sub=amount(()=>chargeSubtotal());
   for(const [id,label] of [['tax',tr('Impuestos','Tax')],['tip',tr('Propina','Tip')]]){
    const value=amount(()=>{if(chargeMode(id)==='percent'&&sub===null)throw Error('subtotal');return readCharge(id,sub??0);});
-   list.push({key:id,label,value,kind:'money',trace:s.refTrace.get(id),unprintedZero:value===0&&!traceRanges(s.refTrace.get(id)).length,sig:signature(value),set:v=>{const n=cents(v);setChargeMode(id,'fixed');$(id).value=dec(n);setMessage(id+'Notice','');}});
+   list.push({key:id,label,value,kind:'money',trace:s.refTrace.get(id),unprintedZero:value===0&&!s.refTrace.get(id)?.proposedSummary&&!traceRanges(s.refTrace.get(id)).length,sig:signature(value),set:v=>{const n=cents(v);setChargeMode(id,'fixed');$(id).value=dec(n);setMessage(id+'Notice','');}});
   }
   const enabled=$('hasFees').value==='yes',activeFees=enabled?fees:[];
   for(const fee of activeFees){
@@ -1003,12 +1003,14 @@ function wrappedHint18(d,f,s,current){
   const old=el('details',{});old.append(el('summary',{},tr('Lista importada actualmente','Currently imported items')));
   for(const e of offer.p.items)old.append(el('div',{},e.qty+' × '+e.name+' — '+money(e.price)));
   box.append(old);
+  // Keep uncommitted edits only with this live offer. Never restore approvals.
+  const drafts=offer.drafts??=offer.list.map(e=>({name:e.name,qty:e.qty===null?'':String(e.qty)}));
   const fields=[];
   for(const [i,e] of offer.list.entries()){
    const row=el('div',{class:'smart-field'});
    row.append(el('span',{},tr('Línea '+(i+1)+' · Importe: ','Line '+(i+1)+' · Amount: ')+money(e.price)));
-   const name=el('input',{type:'text',value:e.name,maxlength:'100','aria-label':tr('Nombre del producto '+(i+1),'Item name '+(i+1))});
-   const qty=el('input',{type:'number',min:'1',max:'30',step:'1',value:e.qty===null?'':String(e.qty),'aria-label':tr('Cantidad del producto '+(i+1),'Item quantity '+(i+1)),placeholder:tr('Cantidad','Quantity')});
+   const name=el('input',{type:'text',value:drafts[i].name,maxlength:'100','aria-label':tr('Nombre del producto '+(i+1),'Item name '+(i+1))});
+   const qty=el('input',{type:'number',min:'1',max:'30',step:'1',value:drafts[i].qty,'aria-label':tr('Cantidad del producto '+(i+1),'Item quantity '+(i+1)),placeholder:tr('Cantidad','Quantity')});
    row.append(name,qty,el('small',{},e.qty===null?tr('Introduce la cantidad que figura en la foto.','Enter the quantity printed in the photo.'):tr('Comprueba la cantidad sugerida.','Verify the suggested quantity.')));
    fields.push({name,qty});box.append(row);
   }
@@ -1031,7 +1033,7 @@ function wrappedHint18(d,f,s,current){
   });
   const keep=btn(tr('Conservar la lista actual','Keep current list'),()=>{if(state?.productOffer20!==offer)return;state.productOffer20=null;render();focusReview();});
   const sync=()=>{apply.disabled=busy||!valid()||!ok.checked||(summaryOk&&!summaryOk.checked)||!result();};
-  for(const x of fields){x.name.oninput=x.qty.oninput=()=>{ok.checked=false;sync();};}ok.onchange=sync;if(summaryOk)summaryOk.onchange=sync;
+  for(const [i,x] of fields.entries()){x.name.oninput=x.qty.oninput=()=>{drafts[i]={name:x.name.value,qty:x.qty.value};ok.checked=false;sync();};}ok.onchange=sync;if(summaryOk)summaryOk.onchange=sync;
   sync();const actions=el('div',{class:'smart-actions'});actions.append(apply,keep);box.append(error,actions);host.append(box);
  }
 

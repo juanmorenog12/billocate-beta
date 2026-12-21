@@ -2,7 +2,7 @@
 
 **Scan a receipt, split shared dishes and see what everyone owes.** Billocate is a free, bilingual bill splitter that works on your phone. Receipt photos stay on your device.
 
-[Open Beta 1.23](https://juanmorenog12.github.io/billocate-beta/) · [Report a problem](https://github.com/juanmorenog12/billocate-beta/issues) · [Security and privacy](SECURITY.md)
+[Open Beta 1.24](https://juanmorenog12.github.io/billocate-beta/) · [Report a problem](https://github.com/juanmorenog12/billocate-beta/issues) · [Security and privacy](SECURITY.md)
 
 ## Meet BLC, the intelligence behind Smart Review
 
@@ -52,3 +52,7 @@ To test locally, run `python -m http.server 8080` from the repository root and o
 ## Beta 1.23 — receipt review
 
 Improved receipt layout analysis and optional, explicitly confirmed alternative item lists and summary amounts. Low-resolution receipts may receive a second local OCR pass. Original imported amounts are not silently replaced by a proposal. Experimental development results are not a guarantee on unseen receipts.
+
+## Beta 1.24 — review safeguards
+
+Edits to suggested names and quantities survive a review redraw in the current session. Approval must be renewed after redraw. An explicitly proposed zero tax remains pending after acceptance.
