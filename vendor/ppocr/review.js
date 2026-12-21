@@ -634,8 +634,8 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
   // readable quantities and unprinted zero charges pass without confirmation.
   s.reconciled=!!p&&reconciles();
   const conflict=p&&bundle&&competingReading(p,bundle);
-  s.verified=!!(p&&!p.reviewInferred&&s.reconciled&&!conflict&&verified(p,bundle));
-  s.tiltSettled=s.verified||!!(!p?.reviewInferred&&!conflict&&p&&bundle?.associationRisk&&s.reconciled&&altSettles(p,bundle));
+  s.verified=!!(p&&!p.summaryInferred&&s.reconciled&&!conflict&&verified(p,bundle));
+  s.tiltSettled=s.verified||!!(!p?.summaryInferred&&!conflict&&p&&bundle?.associationRisk&&s.reconciled&&altSettles(p,bundle));
   if(s.verified)s.force=s.structuralRisk=false;
   if(conflict||!s.verified&&[...s.groups.values()].some(g=>g.doubt?.wrapped))s.force=s.structuralRisk=true;
   if(p&&bundle?.associationRisk&&!s.tiltSettled&&!associationCovered(p,bundle))s.force=s.structuralRisk=true;
@@ -1221,14 +1221,14 @@ function wrappedHint18(d,f,s,current){
     if(taxes.length&&!charges.length&&taxes.every(m=>between(m[0]))&&
        new Set(taxes.map(m=>clean(m[1]))).size===taxes.length&&sum(taxes.map(m=>printed(m[2])))===gap){
      p.tax+=sum(taxes.map(m=>printed(m[2])));t.tax={value:p.tax,direct:false,records:[],reviewInferred:true};
-     p.reviewRequired=p.structureReview=p.reviewInferred=true;
+     p.reviewRequired=p.structureReview=p.reviewInferred=p.summaryInferred=true;
     }else if(!taxes.length&&charges.length===1&&!p.fees.length){
      const m=charges[0],rate=Number(m[2].replace(',','.'));
      if(between(m[0])&&printed(m[3])===gap&&Math.round(net*rate/100)===gap&&
        rows.filter(x=>/service charge/i.test(x)).length===1){
       p.fees.push({name:m[1],value:printed(m[3]),type:'fixed',mode:'proportional'});
       t.fees.push({value:printed(m[3]),direct:false,records:[],reviewInferred:true});
-      p.reviewRequired=p.structureReview=p.reviewInferred=true;
+      p.reviewRequired=p.structureReview=p.reviewInferred=p.summaryInferred=true;
      }
     }
     return;
