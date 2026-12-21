@@ -357,15 +357,18 @@ function roleConflict8(p,bundle){
 function nameHint8(s,gk,label){
  if(!s?.scan6||!s.bundle?.role8||s.scan6!==JSON.stringify(baseDraft())||
     s.bundle!==BillocateEvidence.get($('raw').value)||[...s.fields.values()].some(f=>f.editing))return '';
+ return nameHint8ForScan(s.bundle,[...s.groups.values()],label);
+}
+function nameHint8ForScan(bundle,items,label){
  const norm=t=>t.trim().toLowerCase().replace(/^\d+\s+/,'').replace(/\s+/g,' ');
- const names=[...s.groups.values()].map(g=>norm(g.name||''));
+ const names=items.map(g=>norm(g.name||''));
  if(names.filter(n=>n===norm(label)).length!==1)return '';
- const roles=s.bundle.role8,found=roles.filter(v=>norm(v.text)===norm(label));
+ const roles=bundle.role8,found=roles.filter(v=>norm(v.text)===norm(label));
  if(found.length!==1)return '';
  const p=found[0],before=p.role==='continuation',q=roles[p.index+(before?-1:1)];
- if(!q||Math.min(p.score,q.score)<.9||p.role!==(before?'continuation':'product')||q.role!==(before?'product':'continuation'))return '';
+ if(!q||!Number.isFinite(p.score)||!Number.isFinite(q.score)||Math.min(p.score,q.score)<.9||p.role!==(before?'continuation':'product')||q.role!==(before?'product':'continuation'))return '';
  if(names.includes(norm(q.text))||roles.filter(v=>norm(v.text)===norm(q.text)).length!==1)return '';
- const lines=s.bundle.text.split('\n').map(norm);
+ const lines=bundle.text.split('\n').map(norm);
  const j=lines.indexOf(norm(q.text)),other=lines[j+(before?1:-1)];
  if(j<0||!other||!other.startsWith(norm(label)+' ')||!/^\$?\d+[.,]\d\d$/.test(other.slice(norm(label).length+1)))return '';
  const full=(before?[q,p]:[p,q]).map(v=>v.text.trim()).join(' ').replace(/^\d+\s+/,'');
@@ -616,7 +619,7 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
    }
    p.items.forEach((row,i)=>{
     const key='g'+(++s.next),members=items.slice(offset,offset+row.qty);offset+=row.qty;
-    s.groups.set(key,{doubt:localDoubt(bundle,p.sourceTrace?.items[i],row),blc:alerts.has(i),name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:!!row.groupedDetail||affected.has(i),softWarning:!row.groupedDetail&&soft.has(i)&&!p.notes.some(n=>/^(?:Cantidad ambigua|Precio unitario dudoso)/.test(n)&&canonical(n.slice(n.indexOf(':')+1))===canonical((p.sourceTrace?.items[i]?.quantity?.rows||[]).map(x=>raw.slice(x.start,x.end)).join(' ')))});
+    s.groups.set(key,{doubt:localDoubt(bundle,p.sourceTrace?.items[i],row),blc:alerts.has(i),name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:!!row.reviewInferred||!!row.groupedDetail||affected.has(i),softWarning:!row.reviewInferred&&!row.groupedDetail&&soft.has(i)&&!p.notes.some(n=>/^(?:Cantidad ambigua|Precio unitario dudoso)/.test(n)&&canonical(n.slice(n.indexOf(':')+1))===canonical((p.sourceTrace?.items[i]?.quantity?.rows||[]).map(x=>raw.slice(x.start,x.end)).join(' ')))});
     members.forEach(it=>s.itemGroups.set(it.id,key));
    });
    fees.forEach((fee,i)=>{const key='f'+(++s.next);s.feeKeys.set(fee,key);s.feeTrace.set(key,p.sourceTrace?.fees[i]);});
@@ -631,8 +634,8 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
   // readable quantities and unprinted zero charges pass without confirmation.
   s.reconciled=!!p&&reconciles();
   const conflict=p&&bundle&&competingReading(p,bundle);
-  s.verified=!!(p&&s.reconciled&&!conflict&&verified(p,bundle));
-  s.tiltSettled=s.verified||!!(!conflict&&p&&bundle?.associationRisk&&s.reconciled&&altSettles(p,bundle));
+  s.verified=!!(p&&!p.reviewInferred&&s.reconciled&&!conflict&&verified(p,bundle));
+  s.tiltSettled=s.verified||!!(!p?.reviewInferred&&!conflict&&p&&bundle?.associationRisk&&s.reconciled&&altSettles(p,bundle));
   if(s.verified)s.force=s.structuralRisk=false;
   if(conflict||!s.verified&&[...s.groups.values()].some(g=>g.doubt?.wrapped))s.force=s.structuralRisk=true;
   if(p&&bundle?.associationRisk&&!s.tiltSettled&&!associationCovered(p,bundle))s.force=s.structuralRisk=true;
@@ -650,7 +653,7 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
   const delta19=pathDiff19(p,bundle);
   if(!s.structuralRisk&&missingFragment19(p,bundle,delta19)){s.verified=false;s.force=s.structuralRisk=true;s.direct16=true;}
   if(s.structuralRisk)s.pathDiff19=delta19;
-  if(p?.proposal20){s.verified=false;s.force=s.structuralRisk=true;}
+  if(p?.proposal20||p?.reviewInferred){s.verified=false;s.force=s.structuralRisk=true;}
   return s;
  }
  function altSettles(p,bundle){
@@ -972,6 +975,11 @@ function wrappedHint18(d,f,s,current){
 }
 
  function reasonText(d,f,confirmKind){
+  if(d.trace?.reviewInferred&&f.status==='pending'){
+   if(d.kind==='quantity')return tr('Comprueba el nombre y las unidades con las líneas originales de la foto.','Check the name and quantity against the original lines in the photo.');
+   if(d.key==='tax')return tr('Se sumaron varias líneas de impuesto. Verifica cada importe en la foto.','Multiple tax lines were added. Verify each amount in the photo.');
+   return tr('Se detectó un cargo de servicio. Comprueba el importe y que no esté incluido dos veces.','Check the service charge amount and make sure it is counted only once.');
+  }
   const wrapped18=wrappedHint18(d,f,state,BillocateEvidence.get($('raw').value));if(wrapped18)return wrapped18;
   const specific19=moreSpecific19(d,f,state,BillocateEvidence.get($('raw').value),!!d.wholeReceipt&&f.status==='pending'&&!!state?.scan6&&state.scan6===JSON.stringify(baseDraft()));if(specific19)return specific19;
   if(d.wholeReceipt&&f.status==='pending'&&state?.direct16)return tr('Una segunda lectura encontró posibles diferencias o detalles adicionales. Comprueba los nombres, precios y cargos en la foto antes de confirmar.','A second reading found possible differences or additional details. Check names, prices and charges against the photo before confirming.');
@@ -1190,6 +1198,80 @@ function wrappedHint18(d,f,s,current){
   const [best,next]=[...pairs.values()].sort((a,b)=>b.score-a.score);
   return next&&next.score>=best.score-5?null:best;
  }
+  // Only enrich an initial photo import. Never change a line amount or the
+  // printed total. Keep inferred fields pending even if arithmetic matches.
+  function reviewPrintedColumns(p,b){
+   const t=p.sourceTrace;
+   if(!b||b.photos?.length!==1||!t?.sub?.direct||!t.total?.direct||p.paymentTotal!==undefined||
+      p.formatChoices||p.items.length>60||p.fees.some(f=>f.type!=='fixed')||!(p.total>0&&p.sub>0))return;
+   const sum=xs=>xs.reduce((s,x)=>s+x,0);
+   const net=sum(p.items.map(x=>x.price)),fees=sum(p.fees.map(x=>x.value));
+   if(net!==p.sub&&net+sum(p.fees.map(x=>Math.min(0,x.value)))!==p.sub)return;
+   const gap=p.total-net-fees-p.tax-p.tip;
+   const printed=s=>Number(s.replace(/[.,]/,''));
+   const rows=b.text.split('\n'),clean=s=>s.trim().replace(/\s+/g,' ').toLowerCase();
+   if(gap>0&&net===p.sub){
+    const unused=rows.map(x=>x.trim()).filter(x=>p.notes.includes('Línea sin clasificar: '+x));
+    const taxes=unused.map(x=>/^add[- ]on tax (food|bev(?:erage)?|alcohol|liquor)\s+\$?(\d{1,6}[.,]\d\d)$/i.exec(x)).filter(Boolean);
+    const charges=unused.map(x=>/^((?:[A-Z]\.\s+)?service charge\s+(\d{1,2}(?:[.,]\d{1,2})?)%)\s+\$?(\d{1,6}[.,]\d\d)$/i.exec(x)).filter(Boolean);
+    const between=x=>{
+     const pos=b.text.indexOf(x);
+     return pos>=0&&pos===b.text.lastIndexOf(x)&&t.sub.records[0]?.token?.end<=pos&&pos+x.length<=t.total.records.slice(-1)[0]?.token?.start;
+    };
+    if(taxes.length&&!charges.length&&taxes.every(m=>between(m[0]))&&
+       new Set(taxes.map(m=>clean(m[1]))).size===taxes.length&&sum(taxes.map(m=>printed(m[2])))===gap){
+     p.tax+=sum(taxes.map(m=>printed(m[2])));t.tax={value:p.tax,direct:false,records:[],reviewInferred:true};
+     p.reviewRequired=p.structureReview=p.reviewInferred=true;
+    }else if(!taxes.length&&charges.length===1&&!p.fees.length){
+     const m=charges[0],rate=Number(m[2].replace(',','.'));
+     if(between(m[0])&&printed(m[3])===gap&&Math.round(net*rate/100)===gap&&
+       rows.filter(x=>/service charge/i.test(x)).length===1){
+      p.fees.push({name:m[1],value:printed(m[3]),type:'fixed',mode:'proportional'});
+      t.fees.push({value:printed(m[3]),direct:false,records:[],reviewInferred:true});
+      p.reviewRequired=p.structureReview=p.reviewInferred=true;
+     }
+    }
+    return;
+   }
+   const path=b.path14;
+   if(gap!==0||!Array.isArray(path)||path.length!==p.items.length||
+      !path.every((e,i)=>e.price===p.items[i].price&&e.price>0&&typeof e.text==='string'&&!e.retry17))return;
+   const direct=p.items.map((x,i)=>{
+    const trace=t.items[i]?.price,r=trace?.records?.[0]?.rows;
+    if(!trace?.direct||r?.length!==1||trace.records.length!==1)return null;
+    const line=b.text.slice(r[0].start,r[0].end);
+    return {line,prev:b.text.slice(0,r[0].start).trimEnd().split('\n').pop().trim()};
+   });
+   // A bare trailing number is ambiguous. Require a consistent separate
+   // column across the entire list and a second reading of every label.
+   const columns=direct.map(d=>d&&/^\s*([\p{L}][\p{L} '&-]+?)\s{3,}([1-9]|[12]\d|30)\s{3,}\$?(\d{1,6}[.,]\d\d)\s*$/u.exec(d.line));
+   const aligned=columns.length>=2&&columns.every((m,i)=>m&&clean(m[1])===clean(path[i].text)&&
+    clean(p.items[i].name)===clean(m[1]+' '+m[2])&&p.items[i].qty===1&&
+    printed(m[3])===p.items[i].price&&p.items[i].price%Number(m[2])===0&&
+    Math.abs(m[0].search(/\d/)-columns[0][0].search(/\d/))<=1);
+   const table=rows.some(x=>/^\s*qty\s+name\s+(?:u\/p|unit price)\s+price\s*$/i.test(x));
+   let units=sum(p.items.map(x=>x.qty));
+   for(const [i,x] of p.items.entries()){
+    const d=direct[i];if(!d)continue;
+    let name=x.name,qty=x.qty;
+    if(aligned){name=columns[i][1].trim();qty=Number(columns[i][2]);}
+    else if(table&&x.qty===1&&/^(?:[2-9]|[12]\d|30)$/.test(d.prev)){
+     const m=/^\s*(.+?)\s+\$(\d+[.,]\d\d)\s{2,}\$?(\d+[.,]\d\d)\s*$/.exec(d.line);
+     if(m&&clean(m[1])===clean(path[i].text)&&clean(x.name)===clean(m[1]+' $'+m[2])&&
+        printed(m[2])*Number(d.prev)===x.price&&printed(m[3])===x.price){name=m[1].trim();qty=Number(d.prev);}
+    }
+    if(!aligned&&name===x.name&&Array.isArray(b.role8)){
+     const hint=nameHint8ForScan(b,p.items,x.name);
+     if(hint&&clean(hint)===clean(path[i].text)&&!p.items.some(y=>clean(y.name)===clean(hint)))name=hint;
+    }
+    if((name!==x.name||qty!==x.qty)&&units+qty-x.qty<=500){
+     units+=qty-x.qty;x.name=name;x.qty=qty;x.reviewInferred=true;
+     const q=t.items[i].quantity;
+     t.items[i].quantity={...q,direct:false,reviewInferred:true,value:qty,tokens:[]};
+     p.reviewRequired=p.structureReview=p.reviewInferred=true;
+    }
+   }
+  }
  parseReceipt=function(text,forced=null,withTrace=false){
   const scanned=scanCandidate||!!BillocateEvidence.get(text);
   let p=baseParse(text,forced,withTrace||scanned);
@@ -1208,6 +1290,7 @@ function wrappedHint18(d,f,s,current){
    }
   }
   if(!scanned||p.formatChoices||!p.items.length)return p;
+  reviewPrintedColumns(p,BillocateEvidence.get(text));
   recoverSummary(p,BillocateEvidence.get(text));
   if(verified(p,BillocateEvidence.get(text)))return p;
   const pair=arithmeticPair(text);

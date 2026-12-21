@@ -59,6 +59,32 @@ const server=http.createServer((req,res)=>{
   assert.equal(await page.locator('#printedTotal').inputValue(),'10.00');
   assert(await page.evaluate(()=>BillocateReview.pendingCount())>0);
   assert.equal(await page.locator('#smart-tax').getAttribute('data-state'),'pending');
+  // Independent synthetic OCR maps, no private receipt data.
+  const columns=async (raw,path=[])=>page.evaluate(({raw,path})=>{
+    const file=new File(['test'],'test.jpg',{type:'image/jpeg'});
+    photos=[{file,rotation:0,crop:null}];
+    const map=Array.from(raw,c=>/\s/.test(c)?null:{photoIndex:0,x0:1,y0:1,x1:30,y1:10,conf:.99,minConf:.99});
+    const path14=path.map(([text,price],i)=>({text,price,start:i,end:i+1,proof16:true}));
+    BillocateEvidence.save({text:raw,map,path14,role8:path14.map(x=>({text:x.text})),photos:[{file,width:300,height:400}]});
+    BillocateReview.markScan();$('raw').value=raw;
+    const p=parseReceipt(raw,null,true);applyReceipt(p);
+    return {tax:p.tax,fees:p.fees.map(f=>f.value),items:p.items.map(x=>[x.name,x.qty,x.price]),total:p.total,
+      pending:[...document.querySelectorAll('[data-state="pending"]')].map(x=>x.id),blocked:$('reviewed').disabled};
+  },{raw,path});
+  const bill='Soup 10.00\nSubtotal 10.00\nTax 1.00\nTotal 11.00\nS. Service Charge 20%     2.00\nTotal 13.00';
+  const charge=await columns(bill);
+  assert.deepEqual(charge.fees,[200]);assert.equal(charge.total,1300);
+  assert(charge.blocked&&charge.pending.includes('smart-receipt-layout')&&charge.pending.some(k=>/^smart-f\d+$/.test(k)));
+  assert.deepEqual((await columns(bill.replace('20%','30%'))).fees,[]);
+  assert.deepEqual((await columns(bill.replace('13.00','13.01'))).fees,[]);
+  const taxes='Tea 10.00\nSubtotal 10.00\nAdd-On Tax Food   0.60\nAdd-On Tax Bev   0.20\nTax 0.10\nTotal 10.90';
+  const tx=await columns(taxes);
+  assert.equal(tx.tax,90);assert(tx.blocked&&tx.pending.includes('smart-tax'));
+  assert.notEqual((await columns(taxes.replace('10.90','10.91'))).tax,90);
+  const lines='Tea      2     6.00\nSoup     3     9.00\nSubtotal 15.00\nTax 1.00\nTotal 16.00';
+  const products=await columns(lines,[['Tea',600],['Soup',900]]);
+  assert.deepEqual(products.items,[['Tea',2,600],['Soup',3,900]]);
+  assert(products.blocked&&products.pending.includes('smart-g1-qty')&&products.pending.includes('smart-g2-qty'));
   assert.deepEqual(errors,[]);
   console.log('Beta 1.24 draft and zero-tax regression checks passed');
  }finally{await b?.close();server.close()}
