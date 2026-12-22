@@ -848,6 +848,12 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
   state.fields=next;
   return desc;
  }
+ // Both checks remain independently tracked and invalidated on edits.
+ function finalPair(){
+  const total=state?.fields.get('printedTotal'),layout=state?.fields.get('receipt-layout');
+  return !!(total?.status==='pending'&&layout?.status==='pending'&&!total.editing&&!layout.editing&&
+   !state.restored&&state.bundle&&!state.offer&&!state.productOffer20&&items.length&&pendingCount()===2&&reconciles());
+ }
  function pendingCount(){return [...(state?.fields.values()||[])].filter(f=>f.status==='pending').length;}
  function focusReview(key,editing=false){
   const box=$('smart-'+key),host=$('smartReview');
@@ -1071,7 +1077,8 @@ function wrappedHint18(d,f,s,current){
   const alerts=pendingFields.filter(d=>d.key!=='printedTotal'&&!groupOf(d.key)).length+pendGroups.size;
   const groupCount=new Set(desc.map(d=>groupOf(d.key)).filter(Boolean)).size,okCount=desc.filter(d=>d.key!=='printedTotal'&&!groupOf(d.key)&&state.fields.get(d.key).status!=='pending').length+groupCount-pendGroups.size;
   const mismatch=mismatchNotice(null);
-  const status=stillVerified&&!pending&&!mismatch?tr('Factura verificada.','Receipt verified.'):alerts?tr(alerts+(alerts===1?' dato necesita':' datos necesitan')+' tu revisión.',alerts+(alerts===1?' item needs':' items need')+' your review.'):mismatch?tr('Los importes no cuadran todavía.','The amounts do not add up yet.'):pending?tr('Todos los productos se escanearon sin alertas. Solo confirma el total pagado.','All items were scanned with no alerts. Just confirm the paid total.'):tr('Todo verificado.','Everything verified.');
+  const joint=finalPair();
+  const status=joint?tr('Último paso: revisa los productos, los cargos y el total pagado.','Final step: review the items, charges and paid total.'):stillVerified&&!pending&&!mismatch?tr('Factura verificada.','Receipt verified.'):alerts?tr(alerts+(alerts===1?' dato necesita':' datos necesitan')+' tu revisión.',alerts+(alerts===1?' item needs':' items need')+' your review.'):mismatch?tr('Los importes no cuadran todavía.','The amounts do not add up yet.'):pending?tr('Todos los productos se escanearon sin alertas. Solo confirma el total pagado.','All items were scanned with no alerts. Just confirm the paid total.'):tr('Todo verificado.','Everything verified.');
   host.append(el('h3',{tabindex:'-1'},tr('Revisión inteligente','Smart Review')),el('p',{class:alerts||mismatch?'warn':'good',role:'status','aria-live':'polite','aria-atomic':'true'},status));
   const proposal=state.offer;
   if(proposal){
@@ -1143,12 +1150,37 @@ function wrappedHint18(d,f,s,current){
     continue;
    }
    const f=state.fields.get(d.key),confirmKind=d.key==='printedTotal',box=el('div',{class:confirmKind?'paid-field':'smart-field',id:'smart-'+d.key,'data-state':f.status,...(confirmKind?{'data-kind':'confirm'}:{})});
+   if(joint&&d.wholeReceipt)continue;
+   if(joint&&confirmKind){
+    const layout=desc.find(x=>x.wholeReceipt),lf=state.fields.get(layout.key);
+    const note=el('div',{id:'smart-receipt-layout','data-state':'pending',class:'warn'});
+    note.append(el('strong',{},layout.label),el('small',{},reasonText(layout,lf,false)));
+    const summary=el('ul',{class:'smart-final-lines'});
+    for(const line of desc){
+     if(line.wholeReceipt||line.kind==='quantity'||line.key==='printedTotal'||line.optional||line.unprintedZero)continue;
+     const qty=line.key.endsWith('-price')?desc.find(x=>x.key===line.key.replace(/-price$/,'-qty')):null;
+     const title=qty?qty.value+' × '+line.itemName:line.label;
+     summary.append(el('li',{},title+' · '+money(line.value)));
+    }
+    note.append(summary);
+    box.append(note);
+   }
    const val=d.kind==='structure'?'':d.value===null?tr('No disponible','Unavailable'):money(d.value);
    box.append(el('strong',{},d.label),el('span',{class:'smart-value'},val));
    box.append(el('small',{},reasonText(d,f,confirmKind)));
    if(hasEvidence(d,f))previewButton(box,()=>fieldSpans(d,f));
    const row=el('div',{class:'smart-actions'});
-   if(f.editing)editRow(d,f,box,row);
+   if(joint&&confirmKind){
+    const layout=state.fields.get('receipt-layout'),snapshot=JSON.stringify(baseDraft());
+    const yes=btn(tr('Revisé la factura y confirmo el total de ','I reviewed the receipt and confirm the total of ')+val,()=>{
+     if(busy||!box.isConnected||state?.fields.get(d.key)!==f||state.fields.get('receipt-layout')!==layout||
+        !finalPair()||snapshot!==JSON.stringify(baseDraft()))return;
+     for(const field of [layout,f]){field.status='confirmed';field.error='';}
+     invalidate();focusReview(d.key);
+    });
+    yes.className='smart-yes';yes.dataset.joint='true';
+    row.append(yes,incorrectButton(d,f));
+   }else if(f.editing)editRow(d,f,box,row);
    else if(f.status==='pending'){
     const yes=btn(d.wholeReceipt?tr('Revisé toda la factura','I reviewed the entire receipt'):d.optional?tr('No figura en la factura','Not printed'):tr('Correcto','Correct'),()=>confirmed(d,f));yes.className='smart-yes';yes.disabled=d.value===null&&!d.optional||d.wholeReceipt&&!items.length;
     row.append(yes);
@@ -1445,7 +1477,8 @@ function wrappedHint18(d,f,s,current){
   if(pending||!items.length){
    const onlyTotal=pending===1&&state.fields.get('printedTotal')?.status==='pending'&&!mismatchNotice(null);
    $('reviewed').disabled=true;
-   if(onlyTotal)$('checks').append(btn(tr('Confirmar total pagado','Confirm paid total'),()=>{
+   const paired=finalPair();
+   if(onlyTotal||paired)$('checks').append(btn(paired?tr('Revisar factura y total','Review receipt and total'):tr('Confirmar total pagado','Confirm paid total'),()=>{
     document.querySelector?.('.step-button')?.click();$('paymentConfirmation')?.scrollIntoView?.({block:'center'});
    }));
    else{$('checks').append(el('p',{class:'bad'},tr('Completa la revisión inteligente antes de confirmar.','Complete Smart Review before confirming.')));

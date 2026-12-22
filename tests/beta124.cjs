@@ -97,6 +97,28 @@ const server=http.createServer((req,res)=>{
   const wrap=t=>columns('Green 6.00\n'+t+'\nSubtotal 6.00\nTax 1.00\nTotal 7.00',[['Green '+t,600,true]]);
   assert.deepEqual((await wrap('Tea')).items,[['Green Tea',1,600]]);
   assert.deepEqual((await wrap('Plain')).items,[['Green',1,600]]);
+  await columns(tipped);
+  const joint=page.locator('#smart-printedTotal [data-joint=true]');
+  assert.equal(await joint.count(),0);
+  await page.locator('#smart-tip .smart-yes').evaluate(b=>b.click());
+  assert.equal(await joint.count(),1);
+  assert.match(await page.locator('.smart-final-lines').textContent(),/Tea/);
+  assert.equal(await page.evaluate(()=>BillocateReview.pendingCount()),2);
+  await page.locator('#smart-printedTotal .smart-no').evaluate(b=>b.click());
+  assert.equal(await joint.count(),0);
+  assert.equal(await page.evaluate(()=>BillocateReview.pendingCount()),2);
+  await columns(tipped);
+  await page.locator('#smart-tip .smart-yes').evaluate(b=>b.click());
+  await joint.evaluate(b=>b.click());
+  assert.equal(await page.evaluate(()=>BillocateReview.pendingCount()),0);
+  await page.evaluate(()=>{items[0].name='Coffee';invalidate()});
+  assert.equal(await page.locator('#smart-receipt-layout').getAttribute('data-state'),'pending');
+  assert.equal(await joint.count(),0);
+  await columns(tipped);
+  await page.evaluate(()=>{$('printedTotal').value='13.01';invalidate()});
+  await page.locator('#smart-tip .smart-yes').evaluate(b=>b.click());
+  assert.equal(await joint.count(),0);
+  assert.equal(await page.locator('#smart-mismatch').count(),1);
   assert.deepEqual(errors,[]);
   console.log('Beta 1.24 draft and zero-tax regression checks passed');
  }finally{await b?.close();server.close()}
