@@ -504,8 +504,84 @@ function printedQuantity20(text,name,price,derived){
 }
 // A complete alternative list is an offer, never an automatic import.
 // Do not invent summary amounts or silently discard zero-price items.
+// Join independently read summary labels and amounts by their coordinates.
+// Product changes require a preview. Recheck the proof before accepting edits.
+function spatialSummary(p,b,path,sum){
+ if(b?.photos?.length!==1||!Array.isArray(path)||path.length<2||path.length>40||
+    p.formatChoices||p.fees.length||p.tip||p.paymentTotal!==undefined||p.proposal20||
+    !Number.isSafeInteger(sum)||sum<=0||path.some(e=>!e||e.retry17||!Number.isSafeInteger(e.price)||e.price<=0||typeof e.text!=='string')||balances(p))return null;
+ const classified=classify(b);
+ if(!classified||classified.size>240)return null;
+ const rows=[...classified.values()].filter(Boolean);
+ const center=x=>(x.y0+x.y1)/2;
+ const anchors=[],amounts=[];
+ for(const [i,r] of rows.entries()){
+  const raw=b.text.slice(r.start,r.end);
+  const match=/^\s*(sub[ -]?total|(?:sales )?tax(?: +1)?|(?:grand )?total(?: due)?)\s*:?\s*(?=\$?\d|$)/i.exec(raw);
+  if(match){
+   const role=/^sub/i.test(match[1])?'SUBTOTAL':/tax/i.test(match[1])?'TAX':'TOTAL';
+   const label=BillocateEvidence.span(b,r.start,r.start+match[0].trimEnd().length);
+   if(!label||r.label!==role||r.p<.65)return null;
+   anchors.push({role,i,label});
+  }
+  const m=/(?:^|\s)\$?(\d{1,6}[.,]\d\d)\s*$/.exec(raw);
+  if(!m||/\d[.,]\d\d/.test(raw.slice(0,m.index)))continue;
+  const start=r.start+m.index+m[0].indexOf(m[1]),box=BillocateEvidence.span(b,start,start+m[1].length);
+  if(box&&box.minConf>=.80)amounts.push({i,box,value:Number(m[1].replace(/[.,]/,''))});
+ }
+ if(anchors.map(x=>x.role).join('/')!=='SUBTOTAL/TAX/TOTAL')return null;
+ const [s,t,z]=anchors;
+ if(z.i-s.i>6||center(s.label)>=center(t.label)||center(t.label)>=center(z.label))return null;
+ const region=rows.slice(Math.max(0,s.i-1),z.i+2);
+ if(region.some(r=>/\b(?:tip|gratuity|fee|discount|coupon|service|change|vat|propina)\b/i.test(r.text)))return null;
+ const near=({i,label})=>amounts.filter(x=>Math.abs(x.i-i)<=1&&x.box.x0>label.x1&&
+  Math.abs(center(x.box)-center(label))<=2.2*Math.max(x.box.y1-x.box.y0,label.y1-label.y0));
+ // Do not replace a product list with one that loses a printed count.
+ const key=s=>s.toLowerCase().replace(/[^\p{L}0-9]/gu,'');
+ for(const r of rows.slice(0,s.i)){
+  if(!['ITEM','ITEM_DETAIL'].includes(r.label))continue;
+  const m=/^\s*([1-9]|[12]\d|30)\s+([\p{L}][^$]*?)\s*(?:\$?\d+[.,]\d\d)?\s*$/u.exec(r.text);
+  if(m&&key(m[2]).length>=3&&!path.some(x=>key(x.text).includes(key(m[2]))))return null;
+ }
+ const choices=new Map();
+ for(const a of near(s))for(const b1 of near(t))for(const c of near(z)){
+  if(a.value!==sum||b1.value<=0||a.value+b1.value!==c.value||
+     a.i>=b1.i||b1.i>=c.i||center(a.box)>=center(b1.box)||center(b1.box)>=center(c.box))continue;
+  const xs=[a,b1,c].map(x=>x.box.x1);
+  if(Math.max(...xs)-Math.min(...xs)>0.09*b.photos[0].width)continue;
+  if(p.total!==null&&p.total!==c.value)continue;
+  if(p.sub===sum&&p.tax===b1.value&&p.total===c.value)continue;
+  choices.set(b1.value,{sub:sum,tax:b1.value,total:c.value});
+ }
+ return choices.size===1?[...choices.values()][0]:null;
+}
+// A detached quantity must sit to the left of the item on the same line.
+// Never infer one unit from a missing number.
+function columnQuantity(bundle,name){
+ const lines=classify(bundle);if(!lines||lines.size>240)return null;
+ const rows=[...lines.values()].filter(Boolean);
+ const clean=s=>s.trim().replace(/\s+/g,' ').toLowerCase();
+ const explicit=[];
+ for(const r of rows){
+  const m=/^\s*([1-9]|[12]\d|30)\s+(.+?)\s*$/.exec(r.text);
+  if(!m||!['ITEM','ITEM_DETAIL'].includes(r.label)||r.p<.75)continue;
+  if(clean(m[2].replace(/\s+\$?\d+[.,]\d\d$/,''))!==clean(name))continue;
+  const digit=BillocateEvidence.span(bundle,r.start+r.text.indexOf(m[1]),r.start+r.text.indexOf(m[1])+m[1].length);
+  if(digit&&digit.minConf>=.90&&!digit.risk)explicit.push(Number(m[1]));
+ }
+ if(explicit.length)return explicit.length===1?explicit[0]:null;
+ const matches=rows.filter(x=>['ITEM','ITEM_DETAIL'].includes(x.label)&&clean(x.text.replace(/\s+\$?\d+[.,]\d\d\s*$/,' '))===clean(name));
+ if(matches.length!==1)return null;
+ const row=matches[0],prev=rows[rows.indexOf(row)-1];
+ if(!prev||!/^([1-9]|[12]\d|30)$/.test(prev.text.trim())||prev.minConf<.90||prev.risk||
+    !['ITEM','ITEM_DETAIL'].includes(prev.label)||prev.x1>=row.x0)return null;
+ const label=BillocateEvidence.span(bundle,row.start,row.start+row.text.trimEnd().replace(/\s+\$?\d+[.,]\d\d$/,'').length);
+ if(!label||prev.x1+2*(prev.y1-prev.y0)<label.x0||Math.min(prev.y1,label.y1)<=Math.max(prev.y0,label.y0))return null;
+ return Number(prev.text.trim());
+}
 function retrySummary21(p,bundle,path,sum){
  const proof=path?.[0]?.retrySummary21;
+ if(!proof)return spatialSummary(p,bundle,path,sum);
  if(!proof||proof.kind!=='calibrated-column'||bundle?.photos?.length!==1||path.length<3||
   !path.every((e,i)=>e.retry17===true&&e.proof16===true&&(!i||!e.retrySummary21))||
   p.fees.length||p.tip!==0||p.paymentTotal!==undefined||p.formatChoices||
@@ -567,6 +643,17 @@ function productProposal20(p,bundle,structural){
    if(a&&a.price===e.price&&ak.length>=3&&nameKey.includes(ak)){qty=a.qty;qtySource='imported-fragment';}
   }
   const explicit=printedQuantity20(bundle.text,name,e.price,e.derivedNet16===true);if(explicit!==null){qty=explicit;qtySource='printed-unit-detail';}
+  if(qty===null){
+   const same=p.items.filter(x=>x.qty===1&&clean(x.name)===nameKey);
+   const exact=roles.slice(e.start,e.end).some(x=>x.role==='product'&&clean(x.text)===nameKey);
+   if(summary21&&same.length===1&&exact&&p.items.filter(x=>clean(x.name)===nameKey).length===1&&
+      !p.notes.some(n=>/^(?:Cantidad|Precio unitario)/.test(n)&&clean(n).includes(nameKey))){
+    qty=same[0].qty;qtySource='same-product';
+   }
+   const fromColumn=columnQuantity(bundle,name);
+   if(fromColumn!==null&&e.price%fromColumn!==0){qty=null;qtySource='manual';}
+   if(fromColumn!==null&&e.price%fromColumn===0){qty=fromColumn;qtySource='quantity-column';}
+  }
   list.push({name,price:e.price,qty,qtySource,raw});
  }
  const before=old.map(x=>[clean(x.name),x.price]);
@@ -579,7 +666,7 @@ function productProposal20(p,bundle,structural){
   if(k&&list.filter(e=>clean(e.name)===k).length===1&&p.items.filter(e=>clean(e.name)===k).length===1)promoted.push({...x});
   else zero.push({...x});
  }
- return {p,bundle,list,zero,promoted,sum,basis:summary21?'retry-summary':bySub?'subtotal':'total',...(summary21?{summary21}:{}),delta,original:JSON.stringify(p),originalTrace:JSON.stringify(p.sourceTrace)};
+ return {p,bundle,list,zero,promoted,sum,basis:summary21?(path[0].retrySummary21?'retry-summary':'spatial-summary'):bySub?'subtotal':'total',...(summary21?{summary21}:{}),delta,original:JSON.stringify(p),originalTrace:JSON.stringify(p.sourceTrace)};
 }
 function buildProductResult20(offer,names,quantities){
  if(!offer||!Array.isArray(names)||!Array.isArray(quantities)||names.length!==offer.list.length||quantities.length!==offer.list.length||
@@ -619,6 +706,7 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
    const warnings=p.notes.filter(n=>/^(?:Cantidad dudosa OCR|Cantidad ambigua|Precio unitario dudoso)(?:\s*:|$)/.test(n));
    const lines=bundle?.photos?.length===1?bundle.text.split('\n').map(x=>x.trim().replace(/\s+/g,' ')):[];
    const discount=p.fees.reduce((n,f)=>n+(f.type==='fixed'?Math.min(0,f.value):0),0);
+   s.alignedSummary=p.sourceTrace?.sub?.source==='aligned';
    s.netSubtotal=discount<0&&p.sub>0&&p.items.reduce((n,x)=>n+x.price,0)+discount===p.sub;
    s.noSubtotal=p.sub===null&&lines.length>0&&!lines.some(l=>/sub[ -]?total/i.test(l))&&
     !p.fees.length&&!p.reviewInferred&&p.sourceTrace?.total?.direct&&p.sourceTrace?.tax?.direct&&balances(p,false);
@@ -670,6 +758,10 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
   if(!s.structuralRisk&&missingFragment19(p,bundle,delta19)){s.verified=false;s.force=s.structuralRisk=true;s.direct16=true;}
   if(s.structuralRisk)s.pathDiff19=delta19;
   if([...s.groups.values()].some(g=>g.possibleName)||s.netSubtotal)s.verified=false;
+  if(p&&Array.isArray(bundle?.path14)&&bundle.path14.length&&!s.structuralRisk&&!s.reconciled&&
+     spatialSummary(p,bundle,bundle.path14,bundle.path14.reduce((n,e)=>n+e.price,0))){
+   s.structuralRisk=s.force=true;s.verified=false;
+  }
   if(p?.proposal20||p?.reviewInferred){s.verified=false;s.force=s.structuralRisk=true;}
   return s;
  }
@@ -818,7 +910,7 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
    list.push({key:key+'-price',itemName:label,label:label+' · '+tr('Importe de la línea','Line amount'),value:price,kind:'money',wrapped:g.doubt?.wrapped,blc:g.blc,possibleName:g.possibleName,mandatory:g.possibleName||g.blc||g.doubt?.wrapped,trace:g.priceTrace,sig:signature([identity,group.map(it=>it.price)]),set:v=>groupPrice(key,v)});
    // A "2 Name" prefix without "x" is flagged by the parser because it could belong to the name.
    // On a reconciled bill with the digit read clearly, it is accepted like any other quantity.
-   const softOk=g.softWarning&&s.reconciled&&readableQuantity({...g,quantityWarning:false},qty,price)&&digitReadable(g);
+   const softOk=g.softWarning&&!s.alignedSummary&&s.reconciled&&readableQuantity({...g,quantityWarning:false},qty,price)&&digitReadable(g);
    const plain=softOk||readableQuantity(g,qty,price);
    list.push({key:key+'-qty',itemName:label,label:label+' · '+tr('Cantidad','Quantity'),value:qty,kind:'quantity',trace:g.quantityTrace,plain,mandatory:g.doubt?.units||g.doubt?.wrapped||s.quantityWarning||g.quantityWarning&&!softOk||(qty>1&&price!==null&&price%qty!==0),sig:signature(identity),set:v=>groupQuantity(key,v)});
   }
@@ -1002,6 +1094,7 @@ function wrappedHint18(d,f,s,current){
   if(f.status==='pending'){
    if(d.possibleName)return tr('Comprueba el nombre junto a este precio. Puede faltar una palabra o haber un dígito en lugar de una letra.','Check the name next to this price for a missing word or a digit in place of a letter.');
    if(d.netSubtotal)return tr('El subtotal parece incluir el descuento. Confirma que se descontó una sola vez.','The subtotal appears to include the discount. Check that it was applied once.');
+   if(d.trace?.source==='aligned')return tr('Comprueba el subtotal y el impuesto en la columna de importes de la foto.','Check the subtotal and tax against the amount column in the photo.');
    if(d.trace?.source==='unit')return tr('Precio unitario por cantidad, antes del impuesto. Comprueba ambas columnas.','Unit price times quantity before tax. Check both columns.');
    if(d.trace?.source==='state')return tr('Confirma el impuesto estatal y los subtotales por sección.','Check state tax and department subtotals.');
    if(d.trace?.source==='departments')return tr('Hay subtotales por sección. Comprueba si figura un subtotal general.','Check whether an overall subtotal is printed in addition to department subtotals.');
@@ -1052,6 +1145,7 @@ function wrappedHint18(d,f,s,current){
   const box=el('div',{class:'smart-item',id:'smart-product-proposal20','data-state':'pending'});
   box.append(el('strong',{},offer.summary21?tr('Otra lectura de productos y resumen','Alternative reading of items and summary'):tr('Otra interpretación de los productos','Alternative reading of items')),
    el('p',{class:'warn'},offer.summary21?tr('Compara todos los importes con la foto. Nada cambia sin tu autorización. Propina y cargos se conservan.','Compare every amount with the photo. Nothing changes without approval. Tip and fees stay unchanged.'):tr('Compara con la foto. Nada se cambiará sin tu autorización. Los impuestos, propina, cargos y totales impresos se conservan.','Compare with the photo. Nothing changes without your approval. Tax, tip, fees and printed totals stay unchanged.')));
+  if(offer.basis==='spatial-summary')box.append(el('p',{},tr('Algunos importes podrían estar en otra línea. Comprueba la columna de precios, el subtotal, el impuesto y el total.','Some amounts may be on another line. Check the price column, subtotal, tax and total.')));
   const old=el('details',{});old.append(el('summary',{},tr('Lista importada actualmente','Currently imported items')));
   for(const e of offer.p.items)old.append(el('div',{},e.qty+' × '+e.name+' — '+money(e.price)));
   box.append(old);
@@ -1486,6 +1580,21 @@ function wrappedHint18(d,f,s,current){
   reconcileColumns(p,BillocateEvidence.get(text));
   const scanEvidence=BillocateEvidence.get(text);
   if(scanEvidence)adjacentTax(p,scanEvidence);
+  // If both readings already agree on every price, recover only the
+  // displaced summary. Never replace the item list or the paid total.
+  const path=scanEvidence?.path14,priced=p.items.filter(x=>x.price>0);
+  if(!p.reviewInferred&&p.sourceTrace&&p.total>0&&Array.isArray(path)&&
+     path.length===priced.length&&path.every((e,i)=>e.price===priced[i].price)&&
+     (p.tax===p.total||p.sub===p.tax||p.tax===0||!p.sub)){
+   const sum=priced.reduce((n,x)=>n+x.price,0),fixed=spatialSummary(p,scanEvidence,path,sum);
+   if(fixed&&fixed.total===p.total&&fixed.sub!==p.sub){
+    for(const key of ['sub','tax']){
+     p[key]=fixed[key];
+     p.sourceTrace[key]={value:p[key],direct:false,records:[],reviewInferred:true,source:'aligned'};
+    }
+    p.reviewRequired=p.structureReview=p.reviewInferred=p.summaryInferred=true;
+   }
+  }
   recoverSummary(p,BillocateEvidence.get(text));
   if(verified(p,BillocateEvidence.get(text)))return p;
   const pair=arithmeticPair(text);

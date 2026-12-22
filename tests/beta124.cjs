@@ -60,17 +60,26 @@ const server=http.createServer((req,res)=>{
   assert(await page.evaluate(()=>BillocateReview.pendingCount())>0);
   assert.equal(await page.locator('#smart-tax').getAttribute('data-state'),'pending');
   // Independent synthetic OCR maps, no private receipt data.
-  const columns=async (raw,path=[])=>page.evaluate(({raw,path})=>{
+  const columns=async (raw,path=[],spatial=false)=>page.evaluate(({raw,path,spatial})=>{
     const file=new File(['test'],'test.jpg',{type:'image/jpeg'});
     photos=[{file,rotation:0,crop:null}];
     const map=Array.from(raw,c=>/\s/.test(c)?null:{photoIndex:0,x0:1,y0:1,x1:30,y1:10,conf:.99,minConf:.99});
+    if(spatial){
+      let line=1;
+      for(const [i,c] of Array.from(raw).entries()){
+        if(c==='\n')line++;
+        if(!map[i])continue;
+        const x=/[\d.]/.test(c)?200:5;
+        Object.assign(map[i],{x0:x,x1:x+60,y0:10+line*16,y1:25+line*16});
+      }
+    }
     const path14=path.map(([text,price,proofName17=false],i)=>({text,price,start:i,end:i+1,proof16:true,proofName17}));
     BillocateEvidence.save({text:raw,map,path14,role8:path14.map(x=>({text:x.text})),photos:[{file,width:300,height:400}]});
     BillocateReview.markScan();$('raw').value=raw;
     const p=parseReceipt(raw,null,true);applyReceipt(p);
-    return {tip:p.tip,tax:p.tax,fees:p.fees.map(f=>f.value),items:p.items.map(x=>[x.name,x.qty,x.price]),total:p.total,
+    return {sub:p.sub,tip:p.tip,tax:p.tax,fees:p.fees.map(f=>f.value),items:p.items.map(x=>[x.name,x.qty,x.price]),total:p.total,
       pending:[...document.querySelectorAll('[data-state="pending"]')].map(x=>x.id),blocked:$('reviewed').disabled};
-  },{raw,path});
+  },{raw,path,spatial});
   const bill='Soup 10.00\nSubtotal 10.00\nTax 1.00\nTotal 11.00\nS. Service Charge 20%     2.00\nTotal 13.00';
   const charge=await columns(bill);
   assert.deepEqual(charge.fees,[200]);assert.equal(charge.total,1300);
@@ -145,6 +154,14 @@ const server=http.createServer((req,res)=>{
   assert((await columns(orphan.replace('Duck','0lives').replace('Confit\n',''))).pending.includes('smart-g1-price'));
   assert(!(await columns(noSub)).pending.includes('smart-printedSub'));
   assert((await columns(noSub.replace('11.00','12.00'))).pending.includes('smart-printedSub'));
+  const shifted='Tea 3.00\nSoup 5.00\nBread 2.00\n10.00\nSubtotal\n0.50\nSales Tax\nTotal 10.50';
+  const alt=[['Tea',300],['Soup',500],['Bread',200]];
+  const aligned=await columns(shifted,alt,true);
+  assert.deepEqual([aligned.sub,aligned.tax,aligned.total],[1000,50,1050]);
+  assert(aligned.blocked&&['smart-tax','smart-printedSub','smart-printedTotal','smart-receipt-layout'].every(k=>aligned.pending.includes(k)));
+  assert.notEqual((await columns(shifted.replace('10.50','10.51'),alt,true)).tax,50);
+  assert.notEqual((await columns(shifted.replace('Sales Tax','Tip'),alt,true)).tax,50);
+  assert.notEqual((await columns(shifted,alt,false)).tax,50);
   assert.deepEqual(errors,[]);
   console.log('Beta 1.24 draft and zero-tax regression checks passed');
  }finally{await b?.close();server.close()}
