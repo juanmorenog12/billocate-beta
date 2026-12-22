@@ -977,6 +977,7 @@ function wrappedHint18(d,f,s,current){
  function reasonText(d,f,confirmKind){
   if(d.trace?.reviewInferred&&f.status==='pending'){
    if(d.kind==='quantity')return tr('Comprueba el nombre y las unidades con las líneas originales de la foto.','Check the name and quantity against the original lines in the photo.');
+   if(d.key==='tip')return tr('Comprueba que la propina esté incluida en el total pagado.','Check that the paid total includes this tip.');
    if(d.key==='tax')return tr('Se sumaron varias líneas de impuesto. Verifica cada importe en la foto.','Multiple tax lines were added. Verify each amount in the photo.');
    return tr('Se detectó un cargo de servicio. Comprueba el importe y que no esté incluido dos veces.','Check the service charge amount and make sure it is counted only once.');
   }
@@ -1200,6 +1201,67 @@ function wrappedHint18(d,f,s,current){
  }
   // Only enrich an initial photo import. Never change a line amount or the
   // printed total. Keep inferred fields pending even if arithmetic matches.
+  // Exact, adjacent order total / tip / paid total. A suggestion table
+  // or an isolated percentage cannot establish that a tip was charged.
+  function reviewDetails(p,b){
+   const t=p.sourceTrace;
+   if(!b||b.photos?.length!==1||!t?.sub?.direct||!t.total?.direct||p.paymentTotal!==undefined||
+      p.formatChoices||p.reviewInferred||p.items.length>60||p.fees.some(f=>f.type!=='fixed')||!(p.total>0&&p.sub>0))return;
+   const rows=b.text.split('\n').map(x=>x.trim().replace(/\s+/g,' '));
+   const gross=p.items.reduce((n,x)=>n+x.price,0),net=gross+p.fees.reduce((n,x)=>n+x.value,0);
+   const before=net+p.tax,amount=s=>Number(s.replace(/[.,]/,''));
+   if(p.sub!==gross&&p.sub!==gross+p.fees.reduce((n,x)=>n+Math.min(0,x.value),0))return;
+   if(!p.tip&&p.total>before&&!t.tip?.records?.length&&
+      rows.filter(s=>/\b(?:tips?|gratuity|propina)\b/i.test(s)).length===1&&
+      !/\b(?:suggested|recommended|optional|guide|sugerida|opcional)\b/i.test(b.text)){
+    const i=rows.findIndex(s=>/^\d{1,2}(?:[.,]\d{1,2})?% (?:tips?|propina):? /i.test(s));
+    const order=/^order total:? \$?(\d+[.,]\d{2})$/i.exec(rows[i-1]);
+    const tip=/^(\d{1,2}(?:[.,]\d{1,2})?)% (?:tips?|propina):? \$?(\d+[.,]\d{2})$/i.exec(rows[i]);
+    const paid=/^total:? \$?(\d+[.,]\d{2})$/i.exec(rows[i+1]);
+    if(order&&tip&&paid&&amount(order[1])===before&&amount(paid[1])===p.total&&
+       before+amount(tip[2])===p.total&&[gross,p.sub].some(n=>Math.round(n*Number(tip[1].replace(',','.'))/100)===amount(tip[2]))){
+     // Reconciling with an inferred tip must not clear multi-unit checks.
+     for(const x of p.items)if(x.qty>1)x.reviewInferred=true;
+     p.tip=amount(tip[2]);t.tip={value:p.tip,direct:false,records:[],reviewInferred:true};
+     p.reviewRequired=p.structureReview=p.reviewInferred=p.summaryInferred=true;
+    }
+    return;
+   }
+   const list=p.items.map((x,i)=>({x,i})).filter(({x})=>x.price>0),path=b.path14;
+   if(before+p.tip!==p.total||!Array.isArray(path)||path.length!==list.length||
+      !path.every((e,j)=>e.price===list[j].x.price&&!e.retry17&&typeof e.text==='string'))return;
+   let units=p.items.reduce((s,x)=>s+x.qty,0);
+   for(const [j,{x,i}] of list.entries()){
+    const e=path[j],trace=t.items[i],rs=trace.price?.records;
+    if(!trace.price?.direct||rs.length!==1||rs[0].rows.length!==1)continue;
+    const row=rs[0].rows[0],k=b.text.slice(0,row.start).split('\n').length-1;
+    const next=rows[k+1]||'',prev=rows[k-1]||'';
+    const prefix=/^([1-9]|[12]\d|30) (.+)$/.exec(e.text.trim());
+    const name=prefix?prefix[2]:e.text.trim(),qty=prefix?Number(prefix[1]):x.qty;
+    if(!name||name.length>100||!/[\p{L}]{2}/u.test(name))continue;
+    let label=x.name,n=x.qty;
+    const unit=/^([2-9]|[12]\d|30) @ \$?(\d+[.,]\d{2})\/(?:each|ea|\d+ (?:oz|ml|g))$/i.exec(next);
+    if(unit&&x.qty===1&&name===x.name&&qty===1&&Number(unit[1])*amount(unit[2])===x.price)n=Number(unit[1]);
+    if(name!==x.name&&qty===x.qty&&name.length>x.name.length&&
+       (e.proofName17||e.margin>=2.5)&&!list.some(y=>y.x.name===name)){
+     const tail=[next,next+' '+(rows[k+2]||'')].find(s=>s&&x.name+' '+s===name);
+     const head=prev&&prev+' '+x.name===name?prev:'';
+     const fragment=tail||head;
+     if(fragment&&/^[\p{L} '&-]+$/u.test(fragment)&&
+        !/^(?:no|extra|without|add|with|hold|sin|con|sides?|plain|specials|drinks|desserts|menu|regular|large|small|medium|well done|on the side)\b/i.test(fragment)&&
+        !list.some(y=>y.x.name===fragment))label=name;
+    }
+    // Wrapped modifier lists require both the printed quantity and the
+    // alternate layout's explicit wrapped-group evidence.
+    if(e.wrappedGroup18&&e.proofName17&&prefix&&prev.startsWith(e.text+',')&&prev.endsWith(',')&&
+       /^\d+ .+,/.test(rows[k])&&x.name.includes(',')&&x.price%qty===0){label=name;n=qty;}
+    if((label!==x.name||n!==x.qty)&&units+n-x.qty<=500){
+     units+=n-x.qty;x.name=label;x.qty=n;x.reviewInferred=true;
+     trace.quantity={...trace.quantity,direct:false,tokens:[],value:n,reviewInferred:true};
+     p.reviewRequired=p.structureReview=p.reviewInferred=true;
+    }
+   }
+  }
   function reviewPrintedColumns(p,b){
    const t=p.sourceTrace;
    if(!b||b.photos?.length!==1||!t?.sub?.direct||!t.total?.direct||p.paymentTotal!==undefined||
@@ -1291,6 +1353,7 @@ function wrappedHint18(d,f,s,current){
   }
   if(!scanned||p.formatChoices||!p.items.length)return p;
   reviewPrintedColumns(p,BillocateEvidence.get(text));
+  reviewDetails(p,BillocateEvidence.get(text));
   recoverSummary(p,BillocateEvidence.get(text));
   if(verified(p,BillocateEvidence.get(text)))return p;
   const pair=arithmeticPair(text);

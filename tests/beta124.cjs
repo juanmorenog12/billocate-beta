@@ -64,11 +64,11 @@ const server=http.createServer((req,res)=>{
     const file=new File(['test'],'test.jpg',{type:'image/jpeg'});
     photos=[{file,rotation:0,crop:null}];
     const map=Array.from(raw,c=>/\s/.test(c)?null:{photoIndex:0,x0:1,y0:1,x1:30,y1:10,conf:.99,minConf:.99});
-    const path14=path.map(([text,price],i)=>({text,price,start:i,end:i+1,proof16:true}));
+    const path14=path.map(([text,price,proofName17=false],i)=>({text,price,start:i,end:i+1,proof16:true,proofName17}));
     BillocateEvidence.save({text:raw,map,path14,role8:path14.map(x=>({text:x.text})),photos:[{file,width:300,height:400}]});
     BillocateReview.markScan();$('raw').value=raw;
     const p=parseReceipt(raw,null,true);applyReceipt(p);
-    return {tax:p.tax,fees:p.fees.map(f=>f.value),items:p.items.map(x=>[x.name,x.qty,x.price]),total:p.total,
+    return {tip:p.tip,tax:p.tax,fees:p.fees.map(f=>f.value),items:p.items.map(x=>[x.name,x.qty,x.price]),total:p.total,
       pending:[...document.querySelectorAll('[data-state="pending"]')].map(x=>x.id),blocked:$('reviewed').disabled};
   },{raw,path});
   const bill='Soup 10.00\nSubtotal 10.00\nTax 1.00\nTotal 11.00\nS. Service Charge 20%     2.00\nTotal 13.00';
@@ -85,6 +85,18 @@ const server=http.createServer((req,res)=>{
   const products=await columns(lines,[['Tea',600],['Soup',900]]);
   assert.deepEqual(products.items,[['Tea',2,600],['Soup',3,900]]);
   assert(products.blocked&&products.pending.includes('smart-g1-qty')&&products.pending.includes('smart-g2-qty'));
+  const tipped='Tea 10.00\nSubtotal 10.00\nTax 1.00\nORDER TOTAL: 11.00\n20% TIPS: 2.00\nTOTAL: 13.00';
+  const paidTip=await columns(tipped);
+  assert.equal(paidTip.tip,200);
+  assert(paidTip.blocked&&paidTip.pending.includes('smart-tip'));
+  assert.equal((await columns(tipped.replace('13.00','13.01'))).tip,0);
+  const unit='1 Tea 6.00\n2 @ $3.00/12 oz\nSubtotal 6.00\nTax 1.00\nTotal 7.00';
+  const units=await columns(unit,[['1 Tea',600]]);
+  assert.deepEqual(units.items,[['Tea',2,600]]);
+  assert(units.blocked&&units.pending.includes('smart-g1-qty'));
+  const wrap=t=>columns('Green 6.00\n'+t+'\nSubtotal 6.00\nTax 1.00\nTotal 7.00',[['Green '+t,600,true]]);
+  assert.deepEqual((await wrap('Tea')).items,[['Green Tea',1,600]]);
+  assert.deepEqual((await wrap('Plain')).items,[['Green',1,600]]);
   assert.deepEqual(errors,[]);
   console.log('Beta 1.24 draft and zero-tax regression checks passed');
  }finally{await b?.close();server.close()}
