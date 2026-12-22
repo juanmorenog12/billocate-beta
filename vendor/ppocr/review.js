@@ -399,8 +399,18 @@ function shiftedChain(p,bundle){
   const amounts=x=>JSON.stringify([x.items.map(i=>[normalize(i.name).replace(/\s+/g,' ').trim(),i.price]),x.tax,x.tip,x.fees.map(f=>[f.name,f.value]),x.total]);
   return amounts(p)!==amounts(alt);
  }
- // Adjacent quantity evidence can conflict even with high-confidence digits.
- // Keep the printed data and ask about only the uncertain product.
+ // Flag an ambiguous name without changing the printed price or guessing a word.
+ function uncertainLabel(row,lines){
+  if(/^0\p{Ll}{3,}/u.test(row.name))return true;
+  const fragment=s=>/^[A-Z][a-z]{2,}$/.test(s)&&!/^(?:Plain|Toasted|Grilled|Fried|Steamed|Roasted|Chilled|Extra|Regular|Small|Medium|Large|Combo|Sides?|Specials?|Drinks?|Desserts?|Subtotal|Total|Tax|Cash|Change|Tip|Payment|Menu|Sauce|Hot|Cold|Toppings?)$/i.test(s);
+  const price=/^\$?\d+[.,]\d\d$/;
+  return lines.some((s,i)=>{
+   if(s===row.name&&price.test(lines[i+1])&&/^[A-Z]{3,}$/.test(lines[i-1]||'')&&
+      !/^(?:SIDES?|STARTERS?|TOASTED|GRILLED|FRIED|STEAMED|ROASTED|CHILLED|SPECIALS?|DRINKS?|DESSERTS?|MENU|MAINS?|ENTREES?|SALADS?|APPETIZERS?)$/.test(lines[i-1]))return true;
+   if(!s.startsWith(row.name+' ')||!price.test(s.slice(row.name.length+1))||!fragment(lines[i+1]))return false;
+   return /\s\$?\d+[.,]\d\d$/.test(lines[i+2]||'')&&!lines.some(t=>t.startsWith(lines[i+1]+' '));
+  });
+ }
  function localDoubt(bundle,trace,row){
   const range=trace?.price?.records?.[0]?.rows?.[0];
   if(!range||!bundle)return {};
@@ -607,6 +617,12 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
    // Match parser warning payloads only to exact source rows. If any warning cannot
    // be localized unambiguously, retain the conservative whole-bill review.
    const warnings=p.notes.filter(n=>/^(?:Cantidad dudosa OCR|Cantidad ambigua|Precio unitario dudoso)(?:\s*:|$)/.test(n));
+   const lines=bundle?.photos?.length===1?bundle.text.split('\n').map(x=>x.trim().replace(/\s+/g,' ')):[];
+   const discount=p.fees.reduce((n,f)=>n+(f.type==='fixed'?Math.min(0,f.value):0),0);
+   s.netSubtotal=discount<0&&p.sub>0&&p.items.reduce((n,x)=>n+x.price,0)+discount===p.sub;
+   s.noSubtotal=p.sub===null&&lines.length>0&&!lines.some(l=>/sub[ -]?total/i.test(l))&&
+    !p.fees.length&&!p.reviewInferred&&p.sourceTrace?.total?.direct&&p.sourceTrace?.tax?.direct&&balances(p,false);
+   s.changedNames=p.items.filter(x=>x.nameAdjusted).map(x=>x.name);
    const alerts=lineAlerts(p,bundle),affected=new Set(),soft=new Set(),raw=$('raw').value;
    const canonical=x=>x.trim().replace(/\s+/g,' ');
    for(const warning of warnings){
@@ -619,7 +635,7 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
    }
    p.items.forEach((row,i)=>{
     const key='g'+(++s.next),members=items.slice(offset,offset+row.qty);offset+=row.qty;
-    s.groups.set(key,{doubt:localDoubt(bundle,p.sourceTrace?.items[i],row),blc:alerts.has(i),name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:!!row.reviewInferred||!!row.groupedDetail||affected.has(i),softWarning:!row.reviewInferred&&!row.groupedDetail&&soft.has(i)&&!p.notes.some(n=>/^(?:Cantidad ambigua|Precio unitario dudoso)/.test(n)&&canonical(n.slice(n.indexOf(':')+1))===canonical((p.sourceTrace?.items[i]?.quantity?.rows||[]).map(x=>raw.slice(x.start,x.end)).join(' ')))});
+    s.groups.set(key,{possibleName:!!lines.length&&uncertainLabel(row,lines),doubt:localDoubt(bundle,p.sourceTrace?.items[i],row),blc:alerts.has(i),name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:!!row.reviewInferred||!!row.groupedDetail||affected.has(i),softWarning:!row.reviewInferred&&!row.groupedDetail&&soft.has(i)&&!p.notes.some(n=>/^(?:Cantidad ambigua|Precio unitario dudoso)/.test(n)&&canonical(n.slice(n.indexOf(':')+1))===canonical((p.sourceTrace?.items[i]?.quantity?.rows||[]).map(x=>raw.slice(x.start,x.end)).join(' ')))});
     members.forEach(it=>s.itemGroups.set(it.id,key));
    });
    fees.forEach((fee,i)=>{const key='f'+(++s.next);s.feeKeys.set(fee,key);s.feeTrace.set(key,p.sourceTrace?.fees[i]);});
@@ -653,6 +669,7 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
   const delta19=pathDiff19(p,bundle);
   if(!s.structuralRisk&&missingFragment19(p,bundle,delta19)){s.verified=false;s.force=s.structuralRisk=true;s.direct16=true;}
   if(s.structuralRisk)s.pathDiff19=delta19;
+  if([...s.groups.values()].some(g=>g.possibleName)||s.netSubtotal)s.verified=false;
   if(p?.proposal20||p?.reviewInferred){s.verified=false;s.force=s.structuralRisk=true;}
   return s;
  }
@@ -798,7 +815,7 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
   for(const [key,group] of members){
    const g=s.groups.get(key),label=[...new Set(group.map(it=>it.name.replace(/\s+\(\d+\/\d+\)$/,'')))].join(' / '),identity=group.map(it=>[it.id,it.name,it.qty]);
    const qty=group.reduce((n,it)=>n+it.qty,0),price=amount(()=>group.reduce((n,it)=>n+cents(it.price),0));
-   list.push({key:key+'-price',itemName:label,label:label+' · '+tr('Importe de la línea','Line amount'),value:price,kind:'money',wrapped:g.doubt?.wrapped,blc:g.blc,mandatory:g.blc||g.doubt?.wrapped,trace:g.priceTrace,sig:signature([identity,group.map(it=>it.price)]),set:v=>groupPrice(key,v)});
+   list.push({key:key+'-price',itemName:label,label:label+' · '+tr('Importe de la línea','Line amount'),value:price,kind:'money',wrapped:g.doubt?.wrapped,blc:g.blc,possibleName:g.possibleName,mandatory:g.possibleName||g.blc||g.doubt?.wrapped,trace:g.priceTrace,sig:signature([identity,group.map(it=>it.price)]),set:v=>groupPrice(key,v)});
    // A "2 Name" prefix without "x" is flagged by the parser because it could belong to the name.
    // On a reconciled bill with the digit read clearly, it is accepted like any other quantity.
    const softOk=g.softWarning&&s.reconciled&&readableQuantity({...g,quantityWarning:false},qty,price)&&digitReadable(g);
@@ -818,7 +835,7 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
   }
   for(const [id,label] of [['printedSub',tr('Subtotal impreso','Printed subtotal')],['printedTotal',tr('Total pagado','Paid total')]]){
    const raw=$(id).value.trim(),value=raw?amount(()=>cents(raw)):null;
-   list.push({key:id,label,value,kind:'money',mandatory:id==='printedTotal',trace:s.refTrace.get(id),sig:signature(raw),optional:id==='printedSub'&&!raw,set:v=>{const n=cents(v);$(id).value=dec(n);$('missingTotalsAck').checked=false;$('amountAmbiguityAck').checked=false;}});
+   list.push({key:id,label,value,kind:'money',mandatory:id==='printedTotal'||s.netSubtotal&&!s.structuralRisk,netSubtotal:id==='printedSub'&&s.netSubtotal,trace:s.refTrace.get(id),sig:signature(raw),optional:id==='printedSub'&&!raw,set:v=>{const n=cents(v);$(id).value=dec(n);$('missingTotalsAck').checked=false;$('amountAmbiguityAck').checked=false;}});
   }
   const structural=signature([Array.from(members.keys()),enabled,activeFees.map(f=>s.feeKeys.get(f))]);
   if(s.structure===null)s.structure=structural;
@@ -835,7 +852,8 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
     const spans=evidence(d.trace);
     const direct=spans.length>0&&d.trace.value===d.value;
     const risk=!state.tiltSettled&&riskIn(state.bundle,traceRanges(d.trace));
-    field={sig:d.sig,spans:direct&&!risk?spans:d.kind==='quantity'||risk?rowEvidence(d.trace):[],risk,status:!state.restored&&!d.mandatory&&!risk&&(direct&&spans.every(x=>x.minConf>=THRESHOLD)||d.plain===true||d.unprintedZero===true&&!!state.bundle)&&d.value!==null?'clear':'pending',editing:false,draft:'',error:''};
+    const absent=d.optional&&state.noSubtotal&&state.reconciled&&!state.structuralRisk;
+    field={sig:d.sig,spans:direct&&!risk?spans:d.kind==='quantity'||risk?rowEvidence(d.trace):[],risk,status:!state.restored&&!d.mandatory&&!risk&&(direct&&spans.every(x=>x.minConf>=THRESHOLD)||d.plain===true||d.unprintedZero===true&&!!state.bundle||absent)&&(d.value!==null||absent)?'clear':'pending',editing:false,draft:'',error:''};
    }else if(field.sig!==d.sig){
     field={sig:d.sig,spans:[],status:'pending',editing:false,draft:'',error:''};
    }
@@ -981,6 +999,14 @@ function wrappedHint18(d,f,s,current){
 }
 
  function reasonText(d,f,confirmKind){
+  if(f.status==='pending'){
+   if(d.possibleName)return tr('Comprueba el nombre junto a este precio. Puede faltar una palabra o haber un dígito en lugar de una letra.','Check the name next to this price for a missing word or a digit in place of a letter.');
+   if(d.netSubtotal)return tr('El subtotal parece incluir el descuento. Confirma que se descontó una sola vez.','The subtotal appears to include the discount. Check that it was applied once.');
+   if(d.trace?.source==='unit')return tr('Precio unitario por cantidad, antes del impuesto. Comprueba ambas columnas.','Unit price times quantity before tax. Check both columns.');
+   if(d.trace?.source==='state')return tr('Confirma el impuesto estatal y los subtotales por sección.','Check state tax and department subtotals.');
+   if(d.trace?.source==='departments')return tr('Hay subtotales por sección. Comprueba si figura un subtotal general.','Check whether an overall subtotal is printed in addition to department subtotals.');
+   if(d.trace?.source==='sign')return tr('Signo ambiguo. Comprueba si se sumó el cargo de servicio.','Ambiguous sign. Check whether the service fee was added.');
+  }
   if(d.trace?.reviewInferred&&f.status==='pending'){
    if(d.kind==='quantity')return tr('Comprueba el nombre y las unidades con las líneas originales de la foto.','Check the name and quantity against the original lines in the photo.');
    if(d.key==='tip')return tr('Comprueba que la propina esté incluida en el total pagado.','Check that the paid total includes this tip.');
@@ -1063,6 +1089,10 @@ function wrappedHint18(d,f,s,current){
   sync();const actions=el('div',{class:'smart-actions'});actions.append(apply,keep);box.append(error,actions);host.append(box);
  }
 
+ function nameReview(box){
+  if(state.netSubtotal)box.append(el('small',{},tr('Comprueba que el descuento se aplicó una sola vez en el subtotal.','Check that the discount was applied only once in the subtotal.')));
+  if(state.changedNames?.length)box.append(el('small',{},tr('Comprueba estos nombres unidos: ','Check these joined names: ')+state.changedNames.join(' · ')));
+ }
  function show(desc){
   const host=$('smartReview');host.replaceChildren();host.hidden=!state;if(!state)return;
   const stillVerified=state.verified&&state.bundle&&state.bundle===BillocateEvidence.get($('raw').value)&&
@@ -1155,6 +1185,7 @@ function wrappedHint18(d,f,s,current){
     const layout=desc.find(x=>x.wholeReceipt),lf=state.fields.get(layout.key);
     const note=el('div',{id:'smart-receipt-layout','data-state':'pending',class:'warn'});
     note.append(el('strong',{},layout.label),el('small',{},reasonText(layout,lf,false)));
+    nameReview(note);
     const summary=el('ul',{class:'smart-final-lines'});
     for(const line of desc){
      if(line.wholeReceipt||line.kind==='quantity'||line.key==='printedTotal'||line.optional||line.unprintedZero)continue;
@@ -1168,6 +1199,7 @@ function wrappedHint18(d,f,s,current){
    const val=d.kind==='structure'?'':d.value===null?tr('No disponible','Unavailable'):money(d.value);
    box.append(el('strong',{},d.label),el('span',{class:'smart-value'},val));
    box.append(el('small',{},reasonText(d,f,confirmKind)));
+   if(d.wholeReceipt&&f.status==='pending')nameReview(box);
    if(hasEvidence(d,f))previewButton(box,()=>fieldSpans(d,f));
    const row=el('div',{class:'smart-actions'});
    if(joint&&confirmKind){
@@ -1235,6 +1267,66 @@ function wrappedHint18(d,f,s,current){
   // printed total. Keep inferred fields pending even if arithmetic matches.
   // Exact, adjacent order total / tip / paid total. A suggestion table
   // or an isolated percentage cannot establish that a tip was charged.
+ // The OCR can put the amount immediately above its tax label. Recover
+ // evidence only from a unique, contiguous subtotal-to-total block.
+ function adjacentTax(p,b){
+  const t=p.sourceTrace;
+  if(!t?.sub?.direct||!t.total?.direct||t.tax?.direct||t.tax?.records?.length||!p.tax||
+     p.tip||p.fees.length||p.reviewInferred||!balances(p)||b.photos?.length!==1)return;
+  const matches=[...b.text.matchAll(/^[ \t]*sub[ -]?total:?[ \t]+\$?(\d+\.\d\d)[ \t]*\n[ \t]*\$?(\d+\.\d\d)[ \t]*\n[ \t]*tax(?: +1)?:?[ \t]*\n[ \t]*total:?[ \t]+\$?(\d+\.\d\d)[ \t]*$/gim)];
+  if(matches.length!==1||b.text.match(/\btax\b/gi)?.length!==1)return;
+  const m=matches[0],c=s=>Number(s.replace('.',''));
+  if(c(m[1])!==p.sub||c(m[2])!==p.tax||c(m[3])!==p.total)return;
+  const start=m.index+m[0].indexOf(m[2],m[0].indexOf('\n')),end=start+m[2].length;
+  const lines=classify(b),label=[...(lines?.values()||[])].find(x=>/^tax(?: +1)?:?$/i.test(x?.text?.trim()));
+  const value=[...(lines?.values()||[])].find(x=>x&&x.start<=start&&x.end>=end);
+  if(value?.label!=='TAX'||label?.label!=='TAX'||!(label.p>=.9&&value.minConf>=THRESHOLD)||value.risk||label.risk)return;
+  t.tax={value:p.tax,records:[{token:{start,end},rows:[{start,end}]}],direct:true};
+ }
+ // Only suggest alternative printed amounts on a single scan. Keep them pending.
+ function reconcileColumns(p,b){
+  const t=p.sourceTrace;
+  if(!b||b.photos?.length!==1||!t?.sub?.direct||!t.total?.direct||p.paymentTotal!==undefined||
+     p.reviewInferred||p.fees.length||p.tip||p.items.length>60||!(p.total>0&&p.sub>0))return;
+  const rows=b.text.split('\n').map(s=>s.trim().replace(/\s+/g,' '));
+  const gross=p.items.reduce((n,x)=>n+x.price,0),c=s=>Number(s.replace('.',''));
+  const inferred=(value,source)=>({value,source,direct:false,records:[],reviewInferred:true});
+  const mark=()=>{p.reviewRequired=p.structureReview=p.reviewInferred=p.summaryInferred=true;};
+  // Unit price excludes tax but the value column includes it.
+  if(gross===p.total&&p.tax>0&&t.tax?.direct&&p.sub+p.tax===p.total){
+   const header=rows.findIndex(s=>/^item price qty value$/i.test(s));
+   const rate=rows.map(s=>/^(?:[A-Z]{2} )?Tax (\d{1,2}(?:\.\d{1,3})?)%:? \$?(\d+\.\d\d)$/i.exec(s)).filter(Boolean);
+   if(header<0||rate.length!==1||c(rate[0][2])!==p.tax||Math.round(p.sub*Number(rate[0][1])/100)!==p.tax)return;
+   const lines=rows.slice(header+1).filter(s=>s&&!/^[- ]+$/.test(s));
+   const values=p.items.map((x,i)=>{
+    const m=/^(.+?) \$(\d{1,6}\.\d\d) [x×](\d{1,2}) \$(\d{1,6}\.\d\d)$/i.exec(lines[i]);
+    if(!m||+m[3]!==x.qty||c(m[4])!==x.price||![m[1],m[1]+' $'+m[2]].includes(x.name))return null;
+    const amount=c(m[2])*x.qty;
+    return amount>0&&Math.round(amount*(1+Number(rate[0][1])/100))===x.price?amount:null;
+   });
+   if(!values.every(Boolean)||values.reduce((a,v)=>a+v,0)!==p.sub)return;
+   p.items.forEach((x,i)=>{x.price=values[i];x.reviewInferred=true;t.items[i].price=inferred(x.price,'unit');});
+   mark();return;
+  }
+  const tail=rows.join('\n');
+  // Two department subtotals are not an overall printed subtotal.
+  const parts=/^Bar Subtotal: \$?(\d+\.\d\d)\nFood Subtotal: \$?(\d+\.\d\d)\n([A-Z]{2} State): \$?(\d+\.\d\d)\nTOTAL: \$?(\d+\.\d\d)$/im.exec(tail);
+  if(parts&&!p.tax&&c(parts[1])>0&&c(parts[2])===p.sub&&c(parts[1])+p.sub===gross&&
+     c(parts[4])>0&&gross+c(parts[4])===p.total&&c(parts[5])===p.total&&rows.filter(s=>/sub ?total/i.test(s)).length===2){
+   for(const x of p.items)if(x.qty>1)x.reviewInferred=true;
+   p.sub=null;t.sub=inferred(null,'departments');p.tax=c(parts[4]);t.tax=inferred(p.tax,'state');mark();return;
+  }
+  // A noisy sign is ambiguous. Require an independent explanation of the
+  // charge, and verify both its rate and the tax on the adjusted base.
+  const m=/^Subtotal \$?(\d+\.\d\d)\n1 Service Fee \(-([1-9]\d?)%\) --(\d+\.\d\d)T\nSales Tax \((\d+(?:\.\d+)?)%\) \$?(\d+\.\d\d)\nTotal \$?(\d+\.\d\d)$/im.exec(tail);
+  if(m&&gross===p.sub&&c(m[1])===gross&&c(m[3])>0&&Math.round(gross*Number(m[2])/100)===c(m[3])&&
+     c(m[5])===p.tax&&Math.round((gross+c(m[3]))*Number(m[4])/100)===p.tax&&
+     gross+c(m[3])+p.tax===p.total&&c(m[6])===p.total&&
+     tail.toLowerCase().includes('includes a '+m[2]+'% service charge')&&/tax on\s+the service charge/i.test(tail)){
+   p.fees.push({name:'Service Fee',type:'fixed',mode:'proportional',value:c(m[3])});
+   t.fees.push(inferred(c(m[3]),'sign'));mark();
+  }
+ }
   function reviewDetails(p,b){
    const t=p.sourceTrace;
    if(!b||b.photos?.length!==1||!t?.sub?.direct||!t.total?.direct||p.paymentTotal!==undefined||
@@ -1288,6 +1380,11 @@ function wrappedHint18(d,f,s,current){
     if(e.wrappedGroup18&&e.proofName17&&prefix&&prev.startsWith(e.text+',')&&prev.endsWith(',')&&
        /^\d+ .+,/.test(rows[k])&&x.name.includes(',')&&x.price%qty===0){label=name;n=qty;}
     if((label!==x.name||n!==x.qty)&&units+n-x.qty<=500){
+     if(n===x.qty&&label!==x.name){
+      // Only the label changed. Keep the original quantity evidence and
+      // require review of the new label in the existing layout check.
+      x.name=label;x.nameAdjusted=true;p.reviewRequired=p.structureReview=p.reviewInferred=true;continue;
+     }
      units+=n-x.qty;x.name=label;x.qty=n;x.reviewInferred=true;
      trace.quantity={...trace.quantity,direct:false,tokens:[],value:n,reviewInferred:true};
      p.reviewRequired=p.structureReview=p.reviewInferred=true;
@@ -1386,6 +1483,9 @@ function wrappedHint18(d,f,s,current){
   if(!scanned||p.formatChoices||!p.items.length)return p;
   reviewPrintedColumns(p,BillocateEvidence.get(text));
   reviewDetails(p,BillocateEvidence.get(text));
+  reconcileColumns(p,BillocateEvidence.get(text));
+  const scanEvidence=BillocateEvidence.get(text);
+  if(scanEvidence)adjacentTax(p,scanEvidence);
   recoverSummary(p,BillocateEvidence.get(text));
   if(verified(p,BillocateEvidence.get(text)))return p;
   const pair=arithmeticPair(text);
