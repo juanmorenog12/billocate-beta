@@ -91,12 +91,19 @@ const BillocateReview=(()=>{
   }
  }
  function lineAlerts(p,bundle){
-  const flagged=new Set(),lines=classify(bundle);
+  const flagged=new Map(),lines=classify(bundle);
   if(lines)p.sourceTrace?.items.forEach(({price},i)=>{
-   if(price?.value>0&&price.records?.some(rec=>rec.rows?.some(r=>{
+   if(!(price?.value>0))return;
+   price.records?.some(rec=>rec.rows?.some(r=>{
     const x=lines.get(r.start);
-    return x&&x.end===r.end&&x.label!=='ITEM'&&x.p>=.8&&rec.token?.start>=r.start&&rec.token.end<=r.end;
-   })))flagged.add(i);
+    if(!x||x.end!==r.end||!rec.token||rec.token.start<r.start||rec.token.end>r.end)return false;
+    // A fee label plus an explicit charge suffix warrants review even below
+    // the general confidence threshold. Preserve the price and allocation.
+    const prefix=bundle.text.slice(r.start,rec.token.start).trim();
+    const fee=x.label==='FEE'&&/\b(?:charge|fee|surcharge|cargo|recargo|comisi[oó]n)\s*[:$-]*$/i.test(prefix);
+    if(!fee&&(x.label==='ITEM'||x.p<.8))return false;
+    flagged.set(i,x.label);return true;
+   }));
   });
   return flagged;
  }
@@ -723,7 +730,7 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
    }
    p.items.forEach((row,i)=>{
     const key='g'+(++s.next),members=items.slice(offset,offset+row.qty);offset+=row.qty;
-    s.groups.set(key,{possibleName:!!lines.length&&uncertainLabel(row,lines),doubt:localDoubt(bundle,p.sourceTrace?.items[i],row),blc:alerts.has(i),name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:!!row.reviewInferred||!!row.groupedDetail||affected.has(i),softWarning:!row.reviewInferred&&!row.groupedDetail&&soft.has(i)&&!p.notes.some(n=>/^(?:Cantidad ambigua|Precio unitario dudoso)/.test(n)&&canonical(n.slice(n.indexOf(':')+1))===canonical((p.sourceTrace?.items[i]?.quantity?.rows||[]).map(x=>raw.slice(x.start,x.end)).join(' ')))});
+    s.groups.set(key,{possibleName:!!lines.length&&uncertainLabel(row,lines),doubt:localDoubt(bundle,p.sourceTrace?.items[i],row),blc:alerts.get(i),name:row.name,priceTrace:p.sourceTrace?.items[i]?.price,quantityTrace:p.sourceTrace?.items[i]?.quantity,quantityWarning:!!row.reviewInferred||!!row.groupedDetail||affected.has(i),softWarning:!row.reviewInferred&&!row.groupedDetail&&soft.has(i)&&!p.notes.some(n=>/^(?:Cantidad ambigua|Precio unitario dudoso)/.test(n)&&canonical(n.slice(n.indexOf(':')+1))===canonical((p.sourceTrace?.items[i]?.quantity?.rows||[]).map(x=>raw.slice(x.start,x.end)).join(' ')))});
     members.forEach(it=>s.itemGroups.set(it.id,key));
    });
    fees.forEach((fee,i)=>{const key='f'+(++s.next);s.feeKeys.set(fee,key);s.feeTrace.set(key,p.sourceTrace?.fees[i]);});
@@ -965,6 +972,13 @@ function validProductOffer20(offer,s,current,snapshot,blocked,assigned){
    !state.restored&&state.bundle&&!state.offer&&!state.productOffer20&&items.length&&pendingCount()===2&&reconciles());
  }
  function pendingCount(){return [...(state?.fields.values()||[])].filter(f=>f.status==='pending').length;}
+ function summaryPair(desc){
+  if(!state?.bundle||state.restored)return false;
+  return ['printedSub','tax'].every(key=>{
+   const d=desc.find(x=>x.key===key),f=state.fields.get(key);
+   return d?.value>0&&!d.netSubtotal&&f?.status==='pending'&&!f.editing;
+  });
+ }
  function focusReview(key,editing=false){
   const box=$('smart-'+key),host=$('smartReview');
   const target=editing?box?.querySelector?.('input'):host.querySelector?.('[data-state="pending"] button:not(:disabled)');
@@ -1092,6 +1106,7 @@ function wrappedHint18(d,f,s,current){
 
  function reasonText(d,f,confirmKind){
   if(f.status==='pending'){
+   if(d.blc==='FEE')return tr('¿Es un cargo? Se leyó como producto. Si es un cargo compartido, quítalo de productos y añádelo una sola vez en cargos.','Is this a fee? It was read as an item. For a shared fee, remove the item and add it once under charges.');
    if(d.possibleName)return tr('Comprueba el nombre junto a este precio. Puede faltar una palabra o haber un dígito en lugar de una letra.','Check the name next to this price for a missing word or a digit in place of a letter.');
    if(d.netSubtotal)return tr('El subtotal parece incluir el descuento. Confirma que se descontó una sola vez.','The subtotal appears to include the discount. Check that it was applied once.');
    if(d.trace?.source==='aligned')return tr('Comprueba el subtotal y el impuesto en la columna de importes de la foto.','Check the subtotal and tax against the amount column in the photo.');
@@ -1195,7 +1210,8 @@ function wrappedHint18(d,f,s,current){
   // Alerts stay open; everything read without alerts goes in a list that is closed by default
   // and keeps its open/closed state across re-renders. Each product (amount + quantity) is ONE card
   // with one excerpt and one "Correct" for the whole product (Juan, Beta 1.16).
-  const groupOf=k=>(String(k).match(/^(g\d+)-(?:price|qty)$/)||[])[1];
+  const paired=summaryPair(desc);
+  const groupOf=k=>paired&&(k==='printedSub'||k==='tax')?'summary':(String(k).match(/^(g\d+)-(?:price|qty)$/)||[])[1];
   const pendingFields=desc.filter(d=>state.fields.get(d.key).status==='pending'),pending=pendingFields.length;
   const pendGroups=new Set(pendingFields.map(d=>groupOf(d.key)).filter(Boolean));
   const alerts=pendingFields.filter(d=>d.key!=='printedTotal'&&!groupOf(d.key)).length+pendGroups.size;
@@ -1237,17 +1253,19 @@ function wrappedHint18(d,f,s,current){
    if(gk){
     const members=desc.filter(x=>groupOf(x.key)===gk);members.forEach(x=>done.add(x.key));
     const isPending=pendGroups.has(gk),card=el('div',{class:'smart-item',id:'smart-item-'+gk,'data-state':isPending?'pending':members.every(x=>state.fields.get(x.key).status==='confirmed')?'confirmed':'clear'});
-    card.append(el('strong',{class:'smart-item-name'},d.itemName||''));
-    const possible8=nameHint8(state,gk,d.itemName||'');
+    const summary=gk==='summary';
+    if(summary)members.sort((a,b)=>Number(a.key==='tax')-Number(b.key==='tax'));
+    card.append(el('strong',{class:'smart-item-name'},summary?tr('Subtotal e impuestos','Subtotal and tax'):d.itemName||''));
+    const possible8=!summary&&nameHint8(state,gk,d.itemName||'');
     if(possible8)card.append(el('small',{'data-name8':gk},tr('Posible nombre completo · ','Possible full name · ')+possible8));
     const grid=el('div',{class:'smart-item-values'});card.append(grid);
     let editing=false;
     for(const m of members){
      const f=state.fields.get(m.key),box=el('div',{class:'smart-field smart-sub',id:'smart-'+m.key,'data-state':f.status});
-     box.append(el('span',{class:'smart-sub-label'},m.kind==='quantity'?tr('Cantidad','Quantity'):tr('Importe','Amount')),el('span',{class:'smart-value'},m.value===null?tr('No disponible','Unavailable'):m.kind==='quantity'?String(m.value):money(m.value)));
+     box.append(el('span',{class:'smart-sub-label'},summary?m.label:m.kind==='quantity'?tr('Cantidad','Quantity'):tr('Importe','Amount')),el('span',{class:'smart-value'},m.value===null?tr('No disponible','Unavailable'):m.kind==='quantity'?String(m.value):money(m.value)));
      const row=el('div',{class:'smart-actions'});
      if(f.editing){editing=true;editRow(m,f,box,row);}
-     else if(f.status==='pending'&&m.set)row.append(incorrectButton(m,f,m.kind==='quantity'?tr('Corregir cantidad','Fix quantity'):tr('Corregir importe','Fix amount')));
+     else if(f.status==='pending'&&m.set)row.append(incorrectButton(m,f,summary?tr('Corregir ','Fix ')+m.label:m.kind==='quantity'?tr('Corregir cantidad','Fix quantity'):tr('Corregir importe','Fix amount')));
      else if(f.status!=='pending')box.append(el('small',{},f.status==='confirmed'?tr('Verificado por ti','Verified by you'):tr('Sin alertas','No alerts')));
      if(row.children.length)box.append(row);
      grid.append(box);
@@ -1260,7 +1278,9 @@ function wrappedHint18(d,f,s,current){
     const row=el('div',{class:'smart-actions'});
     if(isPending&&!editing){
      const captured=flagged.map(m=>[m,state.fields.get(m.key)]);
-     const yes=btn(flagged.length>1?tr('Correcto (importe y cantidad)','Correct (amount and quantity)'):tr('Correcto','Correct'),()=>{
+     const snapshot=summary?JSON.stringify(baseDraft()):null;
+     const yes=btn(summary?tr('Confirmo subtotal e impuestos','Confirm subtotal and tax'):flagged.length>1?tr('Correcto (importe y cantidad)','Correct (amount and quantity)'):tr('Correcto','Correct'),()=>{
+      if(summary&&(busy||!card.isConnected||!summaryPair(desc)||snapshot!==JSON.stringify(baseDraft())))return;
       if(captured.some(([m,f])=>state?.fields.get(m.key)!==f||f.status!=='pending'||m.value===null))return;
       const fs=captured;
       fs.forEach(([,f])=>{f.status='confirmed';f.error='';f.editing=false;});invalidate();focusReview(flagged[0].key);

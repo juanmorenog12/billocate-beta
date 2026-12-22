@@ -159,9 +159,29 @@ const server=http.createServer((req,res)=>{
   const aligned=await columns(shifted,alt,true);
   assert.deepEqual([aligned.sub,aligned.tax,aligned.total],[1000,50,1050]);
   assert(aligned.blocked&&['smart-tax','smart-printedSub','smart-printedTotal','smart-receipt-layout'].every(k=>aligned.pending.includes(k)));
+  const pair=page.locator('#smart-item-summary');
+  assert.equal(await pair.count(),1);
+  await pair.locator('.smart-yes').evaluate(b=>b.click());
+  for(const key of ['tax','printedSub'])assert.equal(await page.locator('#smart-'+key).getAttribute('data-state'),'confirmed');
+  assert.equal(await page.locator('#smart-printedTotal').getAttribute('data-state'),'pending');
+  await columns(shifted,alt,true);
+  await pair.locator('#smart-tax .smart-no').evaluate(b=>b.click());
+  assert.equal(await pair.count(),0);
+  assert.equal(await page.locator('#smart-printedSub').getAttribute('data-state'),'pending');
+  assert.equal(await page.locator('#smart-tax input').count(),1);
   assert.notEqual((await columns(shifted.replace('10.50','10.51'),alt,true)).tax,50);
   assert.notEqual((await columns(shifted.replace('Sales Tax','Tip'),alt,true)).tax,50);
   assert.notEqual((await columns(shifted,alt,false)).tax,50);
+  const extra='Tea 5.00\nExtra Charge 1.25\nSubtotal 6.25\nTax 0.50\nTotal 6.75';
+  const flagged=await columns(extra,[],true);
+  assert(flagged.pending.includes('smart-g2-price')&&flagged.blocked);
+  assert.deepEqual(flagged.items[1],['Extra Charge',1,125]);
+  assert.equal(flagged.total,675);assert.deepEqual(flagged.fees,[]);
+  assert.match(await page.locator('#smart-item-g2').textContent(),/cargo compartido|shared fee/);
+  for(const product of ['Coffee','Free Charge Latte']){
+    const normal=await columns(extra.replace('Extra Charge',product),[],true);
+    assert(!normal.pending.includes('smart-g2-price'));
+  }
   assert.deepEqual(errors,[]);
   console.log('Beta 1.24 draft and zero-tax regression checks passed');
  }finally{await b?.close();server.close()}
