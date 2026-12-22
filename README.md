@@ -56,3 +56,9 @@ Improved receipt layout analysis and optional, explicitly confirmed alternative 
 ## Beta 1.24 — review safeguards
 
 Edits to suggested names and quantities survive a review redraw in the current session. Approval must be renewed after redraw. An explicitly proposed zero tax remains pending after acceptance.
+
+## Beta 1.25 RC — unpublished candidate
+
+Smart Review no longer treats a directly traced summary or fee on the next line as conflicting quantity evidence when the original item amount is unchanged and the receipt is reconciled and independently classified. Untraced, ambiguous and non-reconciled inputs retain the previous checks. The paid total remains independently pending; when it is the only remaining check, there is just one navigation action. No model weights or OCR algorithms changed.
+
+Synthetic targeted comparison: 4/4 spurious quantity-conflict signals removed, 6/6 controls retained; this is a unit-level comparison, not a real-receipt accuracy claim. Run `node tests/beta125-quantity.cjs` in a full Git clone to compare with the pinned Beta 1.24 commit. Full browser and blind-set validation must be reported separately before release. Do not merge or deploy until approved.
